@@ -1,5 +1,10 @@
 {
   "name": "Terminal",
+  "comment": "Run commands and terminal programs",
+  "comments": {
+    "pt": "Rode comandos e programas de terminal",
+    "es": "Ejecute comandos y programas de terminal"
+  },
   "icon": "$",
   "exec": [
     "tiriva-terminal"

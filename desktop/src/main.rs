@@ -4,7 +4,7 @@ mod apps;
 mod theme;
 mod window;
 
-use apps::{Manifest, Proc};
+use apps::Proc;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
     self as term, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, KeyCode,
@@ -17,9 +17,10 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 use theme::Theme;
 use tiriva_kit::i18n::{self, tr, trf};
+use tiriva_kit::manifest::{self, Manifest};
 use tiriva_kit::{io_error, Command as FromApp, Event, MenuItem, MouseAction, Style, TrayItem};
 use unicode_width::UnicodeWidthStr;
-use window::{fill, put, Part, Window, MIN_H, MIN_W};
+use window::{fill, key_name, put, Part, Window, MIN_H, MIN_W};
 
 const TOAST: Duration = Duration::from_secs(5);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -52,6 +53,7 @@ enum Drag {
 /// A running app.
 struct Running {
     name: String,
+    exec: Vec<String>,
     proc: Proc,
     tray: Vec<TrayItem>,
     /// Has shown something: a window or a taskbar item.
@@ -175,7 +177,7 @@ fn fit(rect: Rect, area: Rect) -> Rect {
 
 impl Desktop {
     fn new(tx: SyncSender<Msg>) -> Self {
-        let (found, errors) = apps::discover();
+        let (found, errors) = manifest::discover();
         let autostart: Vec<Manifest> = found.iter().filter(|m| m.autostart).cloned().collect();
         let apps = found.into_iter().filter(|m| !m.hidden).collect();
         let mut d = Desktop {
@@ -217,7 +219,17 @@ impl Desktop {
 
     fn launch(&mut self, app: usize) {
         let m = self.apps[app].clone();
-        self.spawn(&m);
+        self.open(&m);
+    }
+
+    /// Opens an app or, if there can be only one, brings it forward.
+    fn open(&mut self, m: &Manifest) {
+        let single = self.apps.iter().any(|a| a.single && a.exec == m.exec);
+        let same = |w: &Window| self.procs.get(&w.id).is_some_and(|a| a.exec == m.exec);
+        match self.windows.iter().position(same).filter(|_| single) {
+            Some(i) => self.raise(i),
+            None => self.spawn(m),
+        }
     }
 
     fn spawn(&mut self, m: &Manifest) {
@@ -225,6 +237,7 @@ impl Desktop {
             Ok(proc) => {
                 let app = Running {
                     name: m.name.clone(),
+                    exec: m.exec.clone(),
                     proc,
                     tray: vec![],
                     seen: false,
@@ -405,6 +418,11 @@ impl Desktop {
                 }
             }
             (FromApp::Menu { .. }, None) => {}
+            (FromApp::Launch { name, exec }, _) => {
+                if !exec.is_empty() {
+                    self.open(&Manifest::new(name, exec));
+                }
+            }
             (FromApp::Notify { text }, _) => self.toast(text),
             (FromApp::Quit, i) => {
                 // The process ends by itself right after; Gone cleans up.
@@ -424,6 +442,12 @@ impl Desktop {
     }
 
     fn key(&mut self, k: KeyEvent) {
+        if let Some(name) = key_name(k) {
+            if let Some(i) = self.apps.iter().position(|a| a.shortcut == name) {
+                (self.menu, self.popup) = (None, None);
+                return self.launch(i);
+            }
+        }
         if let Some(p) = &mut self.popup {
             match k.code {
                 KeyCode::Up => p.step(true),
@@ -917,7 +941,7 @@ fn configured_language() -> Option<String> {
     struct Config {
         language: Option<String>,
     }
-    let path = apps::xdg("XDG_CONFIG_HOME", ".config").join("tiriva/config.json");
+    let path = tiriva_kit::paths::config().join("tiriva/config.json");
     let raw = std::fs::read_to_string(&path).ok()?;
     match serde_json::from_str::<Config>(&raw) {
         Ok(c) => c.language,

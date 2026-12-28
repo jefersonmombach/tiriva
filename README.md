@@ -21,8 +21,21 @@ Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
 | Move / resize | drag the title / the ◢ corner |
 | Maximize | double click the title, or `[+]` |
 | Menu, next window | F10 or F12, F6 |
+| Find a program | Alt+F2 |
 | Next control in the window | Tab |
 | Close window, quit | Ctrl+W, Ctrl+Q |
+
+### Finding programs
+
+**Alt+F2**, or Programs in the menu, opens the application finder. It lists every
+program installed, graphical ones included, and the apps made for Tiriva.
+
+![Application finder](screenshot-finder.png)
+
+Type part of a name, or what the program is for, with or without accents. The arrows
+choose, Enter opens and Esc closes. The programs you use the most come first, which
+can be turned off in Preferences. When nothing is found, what you typed can be run as
+a command. Terminal programs, such as `htop`, open in a window of Tiriva.
 
 ### Files
 
@@ -95,7 +108,7 @@ English, Portuguese and Spanish. Tiriva follows the system language (`LC_ALL`,
 
 **Adding a language** needs no compiler. Copy `desktop/locales/es.json`, translate
 the values, and save it as `~/.local/share/tiriva/locales/desktop/fr.json`. Do the
-same for `files`, `terminal` and `status`. Untranslated texts show up in English. To ship a
+same for `files`, `terminal`, `status` and `finder`. Untranslated texts show up in English. To ship a
 language with the project, put the file in each `locales/` folder and list it in the
 `LOCALES` constant; `cargo test` reports any missing or leftover text.
 
@@ -118,6 +131,7 @@ Right-to-left scripts are not supported yet.
 | `files/` | file manager, built only with the kit |
 | `terminal/` | terminal in a window, built only with the kit |
 | `status/` | network, volume and battery, built only with the kit |
+| `finder/` | application finder, built only with the kit |
 | `apps/` | manifests and the Python sample |
 
 ## Write an app in Rust
@@ -168,6 +182,7 @@ The app sends:
 {"type":"window","title":"Hi","width":40,"height":12}
 {"type":"view","body":[{"w":"text","text":"Hello","style":"strong"}]}
 {"type":"notify","text":"Done"}
+{"type":"launch","name":"Files","exec":["tiriva-files","/tmp"]}
 {"type":"tray","items":[{"id":"mail","text":"Mail 3","style":"normal"}]}
 {"type":"close_window"}
 {"type":"quit"}
@@ -178,15 +193,18 @@ The app sends:
 | `text` | `text`, `style`: `normal`, `strong`, `dim`, `error` |
 | `list` | `id`, `items`, `selected`, `key`, `header`, `multi`, `click_opens` |
 | `buttons` | `items`: `[{"id","label","disabled"}]`, `autofocus` |
-| `input` | `id`, `value`, `key`, `secret` (for passwords), `autofocus` |
+| `input` | `id`, `value`, `key`, `secret` (for passwords), `autofocus`, `list` |
 | `row` | `columns`: `[{"width","body"}]`, side by side; without `width` they share the rest |
 | `canvas` | `id`, `rows`, `cursor`: `[column, row]`, `grab` |
 
 The `items` of a list are texts, or objects with `text` and any of `detail` (on the
-right), `icon`, `color` and `heading` (the title of a group). With a `header`,
+right), `note` (a second line), `icon`, `color` and `heading` (the title of a group). With a `header`,
 `[{"title","width","right"}]`, the list becomes a table: `text` is the first column
 and `cells` has the others. With `multi` several items can be selected, and with
 `click_opens` a single click opens.
+
+For a search, give an `input` the `id` of a list in `list`: the up and down keys move
+the list while the user types.
 
 `{"type":"menu","items":[{"id","label","hint","disabled"}]}` opens a menu where the
 user clicked, usually in answer to `context`. The choice arrives as a `button`. An
@@ -225,6 +243,10 @@ Put a `.json` file in `~/.local/share/tiriva/apps/`:
 ```json
 { "name": "Counter", "names": { "pt": "Contador" }, "icon": "+", "exec": ["counter"] }
 ```
+
+There is also `comment`, a few words about the app, and `comments`, its translations.
+With `"shortcut": "Alt+F3"` those keys open the app from anywhere, and with
+`"single": true` opening it again brings the open window forward.
 
 With `"autostart": true` the app starts with the desktop, and with `"hidden": true`
 it stays out of the menu. Both suit apps that live on the taskbar.

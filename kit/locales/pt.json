@@ -3,5 +3,6 @@
   "permission denied": "permissão negada",
   "it already exists": "já existe",
   "the disk is full": "o disco está cheio",
-  "the disk is read-only": "o disco é somente leitura"
+  "the disk is read-only": "o disco é somente leitura",
+  "\"exec\" is empty": "\"exec\" está vazio"
 }

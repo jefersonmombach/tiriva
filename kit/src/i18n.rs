@@ -246,6 +246,9 @@ mod tests {
 
     #[test]
     fn kit_translations_are_complete() {
-        assert_eq!(audit(&[include_str!("errors.rs")], KIT_LOCALES), Vec::<String>::new());
+        assert_eq!(
+            audit(&[include_str!("errors.rs"), include_str!("manifest.rs")], KIT_LOCALES),
+            Vec::<String>::new()
+        );
     }
 }

@@ -1,91 +1,17 @@
-//! Finds installed apps and talks to their processes.
+//! Talks to the processes of the apps.
 
-use serde::Deserialize;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Sender, SyncSender};
-use tiriva_kit::i18n::{self, tr};
-use tiriva_kit::{Command as FromApp, Event, PROTOCOL};
+use tiriva_kit::manifest::Manifest;
+use tiriva_kit::{i18n, paths, Command as FromApp, Event, PROTOCOL};
 
 use crate::Msg;
 
-/// A `.json` file in the apps folder.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Manifest {
-    pub name: String,
-    /// Translated names, by language: `{"pt": "Arquivos"}`.
-    #[serde(default)]
-    names: HashMap<String, String>,
-    /// Parts starting with "./" are relative to the manifest's folder.
-    pub exec: Vec<String>,
-    #[serde(default)]
-    pub icon: String,
-    /// Starts with the desktop.
-    #[serde(default)]
-    pub autostart: bool,
-    /// Left out of the menu and the desktop icons.
-    #[serde(default)]
-    pub hidden: bool,
-}
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/".into())
-}
-
-pub fn xdg(var: &str, fallback: &str) -> PathBuf {
-    match std::env::var_os(var) {
-        Some(v) if Path::new(&v).is_absolute() => v.into(),
-        _ => home().join(fallback),
-    }
-}
-
-/// Reads `$TIRIVA_APPS` and `~/.local/share/tiriva/apps`.
-/// Also returns the problems it found.
-pub fn discover() -> (Vec<Manifest>, Vec<String>) {
-    let mut dirs = vec![xdg("XDG_DATA_HOME", ".local/share").join("tiriva/apps")];
-    if let Some(d) = std::env::var_os("TIRIVA_APPS") {
-        dirs.insert(0, d.into());
-    }
-    let (mut apps, mut errors) = (Vec::<Manifest>::new(), Vec::new());
-    for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for path in rd.flatten().map(|e| e.path()) {
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| serde_json::from_str::<Manifest>(&s).map_err(|e| e.to_string()));
-            match parsed {
-                Ok(m) if m.exec.is_empty() => errors.push(format!("{name}: {}", tr("\"exec\" is empty"))),
-                Ok(mut m) => {
-                    if let Some(n) = i18n::pick(i18n::language(), &m.names) {
-                        m.name = n.clone();
-                    }
-                    for part in &mut m.exec {
-                        if let Some(rel) = part.strip_prefix("./") {
-                            *part = dir.join(rel).to_string_lossy().into_owned();
-                        }
-                    }
-                    apps.push(m);
-                }
-                Err(e) => errors.push(format!("{name}: {e}")),
-            }
-        }
-    }
-    apps.sort_by(|a, b| a.name.cmp(&b.name));
-    (apps, errors)
-}
-
 /// Whatever apps write to stderr goes here.
 fn log_file() -> Option<File> {
-    let dir = xdg("XDG_STATE_HOME", ".local/state").join("tiriva");
+    let dir = paths::state().join("tiriva");
     std::fs::create_dir_all(&dir).ok()?;
     File::options()
         .create(true)

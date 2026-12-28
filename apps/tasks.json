@@ -4,6 +4,11 @@
     "pt": "Tarefas",
     "es": "Tareas"
   },
+  "comment": "A simple to-do list",
+  "comments": {
+    "pt": "Uma lista de tarefas simples",
+    "es": "Una lista de tareas sencilla"
+  },
   "icon": "✓",
   "exec": [
     "python3",

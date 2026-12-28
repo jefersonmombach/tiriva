@@ -9,6 +9,8 @@
 
 mod errors;
 pub mod i18n;
+pub mod manifest;
+pub mod paths;
 
 pub use errors::io_error;
 use serde::{Deserialize, Serialize};
@@ -16,7 +18,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 
 /// Protocol version, given to apps in the `TIRIVA_PROTOCOL` variable.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// From the app to the desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,6 +37,8 @@ pub enum Command {
     /// Opens a menu where the user last clicked. The choice comes back as
     /// [`Event::Button`].
     Menu { items: Vec<MenuItem> },
+    /// Opens another Tiriva app.
+    Launch { name: String, exec: Vec<String> },
     /// Shows a brief notice in the corner of the screen.
     Notify { text: String },
     /// Sets the app's items on the taskbar, next to the clock.
@@ -153,6 +157,9 @@ pub enum Widget {
         /// Whether the field takes the focus when it appears.
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         autofocus: bool,
+        /// The `id` of a list that gets the up and down keys, as in a search.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        list: String,
     },
     /// Free drawing: rows of colored spans. Shares the space with lists.
     Canvas {
@@ -344,6 +351,9 @@ pub struct Item {
     /// Short text aligned to the right.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// A second line, below the text. All items of the list get two lines.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// The other columns, in a list with a `header`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cells: Vec<String>,
@@ -366,6 +376,8 @@ enum ItemRepr {
         #[serde(default)]
         detail: String,
         #[serde(default)]
+        note: String,
+        #[serde(default)]
         cells: Vec<String>,
         #[serde(default)]
         icon: String,
@@ -383,6 +395,7 @@ impl From<ItemRepr> for Item {
             ItemRepr::Full {
                 text,
                 detail,
+                note,
                 cells,
                 icon,
                 color,
@@ -390,6 +403,7 @@ impl From<ItemRepr> for Item {
             } => Item {
                 text,
                 detail,
+                note,
                 cells,
                 icon,
                 color,
@@ -463,6 +477,7 @@ pub fn input(id: &str, value: impl Into<String>) -> Widget {
         key: String::new(),
         secret: false,
         autofocus: true,
+        list: String::new(),
     }
 }
 
@@ -474,6 +489,7 @@ pub fn password(id: &str) -> Widget {
         key: String::new(),
         secret: true,
         autofocus: true,
+        list: String::new(),
     }
 }
 
@@ -522,6 +538,13 @@ impl Widget {
         }
         self
     }
+    /// Gives the up and down keys of a field to a list, as in a search.
+    pub fn moves(mut self, id: &str) -> Self {
+        if let Widget::Input { list, .. } = &mut self {
+            *list = id.into();
+        }
+        self
+    }
     /// Buttons that take the focus when they appear, as in a question.
     pub fn autofocus(mut self) -> Self {
         if let Widget::Buttons { autofocus, .. } = &mut self {
@@ -565,6 +588,13 @@ impl Handle {
     /// Opens a menu where the user last clicked.
     pub fn menu(&self, items: Vec<MenuItem>) {
         send(&Command::Menu { items });
+    }
+    /// Opens another Tiriva app.
+    pub fn launch(&self, name: &str, exec: &[String]) {
+        send(&Command::Launch {
+            name: name.into(),
+            exec: exec.into(),
+        });
     }
     pub fn notify(&self, text: impl Into<String>) {
         send(&Command::Notify { text: text.into() });
