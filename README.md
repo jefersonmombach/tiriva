@@ -24,8 +24,34 @@ Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
 | Next control in the window | Tab |
 | Close window, quit | Ctrl+W, Ctrl+Q |
 
-In Files: Enter opens, Backspace goes up, F2 renames, F5 refreshes, Delete moves
-to the trash, Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste.
+### Files
+
+A file manager in the style of Thunar and of the Windows Explorer. On the side are
+your folders, the bookmarks you made in other file managers, the trash and the
+drives, with their free space:
+
+- `▬` a disk, `▪` a removable drive, `□` a drive that is not mounted.
+- Click a drive to open it, mounting it first if needed. Right click to eject it.
+
+![Files](screenshot-files.png)
+
+Mounting and ejecting need `udisks2`, which most systems already have.
+
+| Action | How |
+|---|---|
+| Open | double click, or Enter |
+| Back, forward, up | the arrows, Alt+Left, Alt+Right, Backspace |
+| Select several | Ctrl + click, Shift + arrows, Ctrl+A |
+| Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V |
+| Rename, new folder, refresh | F2, F7, F5 |
+| Move to the trash | Delete |
+| Properties | Alt+Enter |
+| Hidden files | Ctrl+H |
+| Type an address | Ctrl+L |
+| Sort | click on a column title |
+| Menu of an item | right click, or Shift+F10 |
+
+Most terminals keep Shift + click for themselves, to select text.
 
 ### Terminal
 
@@ -150,10 +176,21 @@ The app sends:
 | Widget | Fields |
 |---|---|
 | `text` | `text`, `style`: `normal`, `strong`, `dim`, `error` |
-| `list` | `id`, `items` (texts or `{"text","detail"}`), `selected`, `key` |
-| `buttons` | `items`: `[{"id","label"}]` |
-| `input` | `id`, `value`, `key`, `secret` (for passwords) |
+| `list` | `id`, `items`, `selected`, `key`, `header`, `multi`, `click_opens` |
+| `buttons` | `items`: `[{"id","label","disabled"}]`, `autofocus` |
+| `input` | `id`, `value`, `key`, `secret` (for passwords), `autofocus` |
+| `row` | `columns`: `[{"width","body"}]`, side by side; without `width` they share the rest |
 | `canvas` | `id`, `rows`, `cursor`: `[column, row]`, `grab` |
+
+The `items` of a list are texts, or objects with `text` and any of `detail` (on the
+right), `icon`, `color` and `heading` (the title of a group). With a `header`,
+`[{"title","width","right"}]`, the list becomes a table: `text` is the first column
+and `cells` has the others. With `multi` several items can be selected, and with
+`click_opens` a single click opens.
+
+`{"type":"menu","items":[{"id","label","hint","disabled"}]}` opens a menu where the
+user clicked, usually in answer to `context`. The choice arrives as a `button`. An
+item without an `id` is a divider.
 
 `canvas` is free drawing, for games, charts and editors. Each row is a list of
 spans: a plain text, or an object with color and style.
@@ -174,7 +211,8 @@ have no window: it opens one with `window`, closes it with `close_window`, and
 goes on. In Rust, see `App::tray` and `App::visible`.
 
 The app receives: `resize` (`width`, `height`), `button` (`id`), `select` and
-`activate` (`id`, `index`, `key`), `change` and `submit` (`id`, `value`), `key`
+`activate` (`id`, `index`, `key`; `select` also has `marked`, every selected item),
+`context` (a right click, with the same fields), `header` (`id`, `column`), `change` and `submit` (`id`, `value`), `key`
 (`key`) and `close`. Ignore the types you do not know.
 
 The desktop owns the selection and the typed text. `selected` and `value` only

@@ -92,6 +92,20 @@ pub fn paste(from: &Path, dir: &Path, cut: bool) -> Result<PathBuf> {
     Ok(to)
 }
 
+/// Files and bytes inside a file or folder, without following links.
+pub fn measure(p: &Path) -> (u64, u64) {
+    let Ok(meta) = fs::symlink_metadata(p) else {
+        return (0, 0);
+    };
+    if !meta.is_dir() {
+        return (1, meta.len());
+    }
+    let inside = fs::read_dir(p).into_iter().flatten().flatten();
+    inside
+        .map(|e| measure(&e.path()))
+        .fold((0, 0), |(n, size), (n2, size2)| (n + n2, size + size2))
+}
+
 /// A name typed by the user, free to use in `dir`.
 pub fn check_name(dir: &Path, name: &str) -> std::result::Result<PathBuf, String> {
     if name.trim().is_empty() || name == "." || name == ".." || name.contains('/') {
@@ -102,6 +116,15 @@ pub fn check_name(dir: &Path, name: &str) -> std::result::Result<PathBuf, String
         return Err(trf("\"{name}\" already exists", &[("name", &name)]));
     }
     Ok(p)
+}
+
+/// Size without decimals, for tight spaces: "120 GB".
+pub fn short_size(n: u64) -> String {
+    let label = size_label(n);
+    match (label.split_once(['.', ',']), label.split_once(' ')) {
+        (Some((whole, _)), Some((_, unit))) if whole.len() > 1 => format!("{whole} {unit}"),
+        _ => label,
+    }
 }
 
 pub fn size_label(n: u64) -> String {

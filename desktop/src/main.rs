@@ -17,7 +17,7 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 use theme::Theme;
 use tiriva_kit::i18n::{self, tr, trf};
-use tiriva_kit::{io_error, Command as FromApp, Event, MouseAction, Style, TrayItem};
+use tiriva_kit::{io_error, Command as FromApp, Event, MenuItem, MouseAction, Style, TrayItem};
 use unicode_width::UnicodeWidthStr;
 use window::{fill, put, Part, Window, MIN_H, MIN_W};
 
@@ -58,6 +58,89 @@ struct Running {
     seen: bool,
 }
 
+/// A menu opened by an app.
+struct Popup {
+    window: usize,
+    items: Vec<MenuItem>,
+    selected: Option<usize>,
+    rect: Rect,
+}
+
+impl Popup {
+    fn new(window: usize, items: Vec<MenuItem>, (x, y): (u16, u16), area: Rect) -> Self {
+        let wide = |i: &MenuItem| i.label.width() + if i.hint.is_empty() { 0 } else { i.hint.width() + 3 };
+        let w = (items.iter().map(wide).max().unwrap_or(0) as u16 + 4).min(area.width);
+        let h = (items.len() as u16 + 2).min(area.height);
+        // Above the pointer when there is no room below.
+        let y = if y + h <= area.height {
+            y
+        } else {
+            y.saturating_sub(h + 1)
+        };
+        let rect = Rect::new(x.min(area.width - w), y.min(area.height - h), w, h);
+        Popup {
+            window,
+            items,
+            selected: None,
+            rect,
+        }
+    }
+
+    fn usable(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|m| !m.id.is_empty() && !m.disabled)
+    }
+
+    fn at(&self, x: u16, y: u16) -> Option<usize> {
+        let inside = self.rect.contains((x, y).into()) && y > self.rect.y;
+        inside
+            .then(|| (y - self.rect.y - 1) as usize)
+            .filter(|i| self.usable(*i))
+    }
+
+    fn step(&mut self, back: bool) {
+        let n = self.items.len();
+        let from = self.selected.unwrap_or(if back { 0 } else { n.wrapping_sub(1) });
+        let next = |k: usize| if back { (from + n - k % n) % n } else { (from + k) % n };
+        self.selected = (1..=n).map(next).find(|i| self.usable(*i));
+    }
+
+    fn draw(&self, buf: &mut Buffer, t: &Theme) {
+        let r = self.rect;
+        for y in r.y + 1..=r.bottom() {
+            let from = if y == r.bottom() { r.x + 1 } else { r.right() };
+            for x in from..=r.right() {
+                if let Some(c) = buf.cell_mut((x, y)) {
+                    c.set_style(t.shadow);
+                }
+            }
+        }
+        fill(buf, r, " ", t.body);
+        let line = "─".repeat(r.width as usize - 2);
+        put(buf, r.x, r.y, r.width, &format!("┌{line}┐"), t.dim);
+        put(buf, r.x, r.bottom() - 1, r.width, &format!("└{line}┘"), t.dim);
+        for (i, y) in (0..self.items.len()).zip(r.y + 1..r.bottom() - 1) {
+            let m = &self.items[i];
+            put(buf, r.x, y, 1, "│", t.dim);
+            put(buf, r.right() - 1, y, 1, "│", t.dim);
+            if m.id.is_empty() {
+                put(buf, r.x, y, r.width, &format!("├{line}┤"), t.dim);
+                continue;
+            }
+            let on = self.selected == Some(i);
+            let s = match (on, m.disabled) {
+                (_, true) => t.dim,
+                (true, _) => t.select,
+                _ => t.body,
+            };
+            fill(buf, Rect::new(r.x + 1, y, r.width - 2, 1), " ", s);
+            put(buf, r.x + 2, y, r.width - 4, &m.label, s);
+            let w = m.hint.width() as u16;
+            let hint = if on { t.select } else { t.dim };
+            put(buf, (r.right() - 2).saturating_sub(w), y, w, &m.hint, hint);
+        }
+    }
+}
+
 struct Desktop {
     tx: SyncSender<Msg>,
     theme: Theme,
@@ -69,6 +152,9 @@ struct Desktop {
     procs: HashMap<usize, Running>,
     next_id: usize,
     menu: Option<usize>,
+    popup: Option<Popup>,
+    /// Where a menu asked for by an app opens.
+    anchor: (u16, u16),
     icon: Option<usize>,
     drag: Option<Drag>,
     last_click: Option<(Instant, u16, u16)>,
@@ -101,6 +187,8 @@ impl Desktop {
             procs: HashMap::new(),
             next_id: 1,
             menu: None,
+            popup: None,
+            anchor: (0, 0),
             icon: None,
             drag: None,
             last_click: None,
@@ -244,6 +332,7 @@ impl Desktop {
             }
             Msg::Gone(id) => {
                 let window = self.index(id).map(|i| self.windows.remove(i));
+                self.popup.take_if(|p| p.window == id);
                 if let Some(Running { name, proc, seen, .. }) = self.procs.remove(&id) {
                     let closing = window.as_ref().is_some_and(|w| w.closing);
                     if (proc.finish() || !seen) && !closing {
@@ -309,6 +398,13 @@ impl Desktop {
                 let name = self.procs.get(&id).map_or("App", |a| &a.name);
                 self.toast(trf("{name} sent content before opening its window", &[("name", &name)]));
             }
+            (FromApp::Menu { items }, Some(i)) => {
+                // Too late if the user has already gone to another window.
+                if self.active() == Some(i) && self.menu.is_none() && !items.is_empty() {
+                    self.popup = Some(Popup::new(id, items, self.anchor, area));
+                }
+            }
+            (FromApp::Menu { .. }, None) => {}
             (FromApp::Notify { text }, _) => self.toast(text),
             (FromApp::Quit, i) => {
                 // The process ends by itself right after; Gone cleans up.
@@ -320,7 +416,27 @@ impl Desktop {
         }
     }
 
+    fn popup_pick(&mut self, i: usize) {
+        if let Some(p) = self.popup.take() {
+            let id = p.items[i].id.clone();
+            self.send(p.window, [Event::Button { id }]);
+        }
+    }
+
     fn key(&mut self, k: KeyEvent) {
+        if let Some(p) = &mut self.popup {
+            match k.code {
+                KeyCode::Up => p.step(true),
+                KeyCode::Down => p.step(false),
+                KeyCode::Enter => {
+                    if let Some(i) = p.selected {
+                        self.popup_pick(i);
+                    }
+                }
+                _ => self.popup = None,
+            }
+            return;
+        }
         if let Some(sel) = self.menu {
             let last = self.apps.len(); // the last entry is "Quit"
             match k.code {
@@ -342,6 +458,7 @@ impl Desktop {
             self.shortcut(k);
             return;
         };
+        self.anchor = self.windows[i].focus_point();
         if self.windows[i].grabs() || !self.shortcut(k) {
             let evs = self.windows[i].key(k);
             self.send(self.windows[i].id, evs);
@@ -352,7 +469,7 @@ impl Desktop {
     fn shortcut(&mut self, k: KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
-            KeyCode::F(10) => self.menu = Some(0),
+            KeyCode::F(10) if !k.modifiers.contains(KeyModifiers::SHIFT) => self.menu = Some(0),
             KeyCode::Char('q') if ctrl => self.try_quit(),
             KeyCode::F(6) => {
                 if let Some(i) = self.windows.iter().position(|w| !w.minimized) {
@@ -473,7 +590,25 @@ impl Desktop {
             .windows
             .iter()
             .rposition(|w| !w.minimized && w.part_at(x, y).is_some());
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            if let Some(p) = &self.popup {
+                if let Some(i) = p.at(x, y) {
+                    return self.popup_pick(i);
+                }
+                if p.rect.contains((x, y).into()) {
+                    return;
+                }
+                // Outside, the click closes the menu and does its own job.
+                self.popup = None;
+            }
+            self.anchor = (x, y + 1);
+        }
         match m.kind {
+            MouseEventKind::Moved if self.popup.is_some() => {
+                if let Some(p) = &mut self.popup {
+                    p.selected = p.at(x, y).or(p.selected);
+                }
+            }
             MouseEventKind::Moved if self.menu.is_some() => {
                 if let Some(i) = self.menu_at(x, y) {
                     self.menu = Some(i);
@@ -520,9 +655,13 @@ impl Desktop {
             },
             MouseEventKind::Down(b @ (MouseButton::Right | MouseButton::Middle)) if self.menu.is_none() => {
                 let Some(i) = top else { return };
+                self.raise(i);
+                let i = self.windows.len() - 1;
                 if let Some(c) = self.windows[i].canvas_at(x, y) {
-                    self.raise(i);
-                    self.canvas(self.windows.len() - 1, c, MouseAction::Down, b, x, y);
+                    self.canvas(i, c, MouseAction::Down, b, x, y);
+                } else if b == MouseButton::Right {
+                    let evs = self.windows[i].context(x, y);
+                    self.send(self.windows[i].id, evs);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -530,7 +669,7 @@ impl Desktop {
                 let same = |&(t, cx, cy): &(Instant, u16, u16)| t.elapsed() < DOUBLE_CLICK && (cx, cy) == (x, y);
                 let double = self.last_click.as_ref().is_some_and(same);
                 self.last_click = (!double).then_some((now, x, y));
-                self.press(x, y, top, double);
+                self.press(x, y, top, double, m.modifiers);
             }
             _ => {}
         }
@@ -582,7 +721,7 @@ impl Desktop {
         }
     }
 
-    fn press(&mut self, x: u16, y: u16, top: Option<usize>, double: bool) {
+    fn press(&mut self, x: u16, y: u16, top: Option<usize>, double: bool, modifiers: KeyModifiers) {
         if self.menu.is_some() {
             let on_button = y == self.area.height && x < menu_button_width();
             match self.menu_at(x, y) {
@@ -643,7 +782,7 @@ impl Desktop {
                 if let Some(widget) = w.scrollbar_at(x, y) {
                     self.drag = Some(Drag::Scroll(id, widget));
                 }
-                let evs = w.click(x, y, double);
+                let evs = w.click(x, y, double, modifiers);
                 self.send(id, evs);
             }
         }
@@ -655,6 +794,7 @@ impl Desktop {
             return;
         }
         self.area = area;
+        self.popup = None;
         for w in &mut self.windows {
             w.rect = if w.restore.is_some() { area } else { fit(w.rect, area) };
         }
@@ -696,6 +836,10 @@ impl Desktop {
         self.draw_bar(buf, active.map(|i| self.windows[i].id));
         if let Some(sel) = self.menu {
             self.draw_menu(buf, sel);
+            cursor = None;
+        }
+        if let Some(p) = &self.popup {
+            p.draw(buf, &self.theme);
             cursor = None;
         }
         for (n, (_, text)) in self.toasts.iter().enumerate() {
@@ -844,7 +988,7 @@ fn main() -> std::io::Result<()> {
                 });
                 for msg in std::iter::once(first).chain(more) {
                     let idle = matches!(&msg, Msg::Term(term::Event::Mouse(m)) if m.kind == MouseEventKind::Moved);
-                    dirty |= !idle || desk.menu.is_some();
+                    dirty |= !idle || desk.menu.is_some() || desk.popup.is_some();
                     desk.handle(msg);
                 }
             }

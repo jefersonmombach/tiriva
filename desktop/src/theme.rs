@@ -22,6 +22,9 @@ pub struct Theme {
     pub select_off: Style,
     pub button: Style,
     pub button_on: Style,
+    pub button_off: Style,
+    /// Title of a group of items in a list.
+    pub heading: Style,
     pub shadow: Style,
     pub toast: Style,
     pub canvas: Style,
@@ -62,6 +65,8 @@ impl Theme {
             select_off: s(black, c(176, 184, 204, Color::Gray)),
             button: s(black, c(226, 228, 232, Color::White)),
             button_on: s(white, navy).add_modifier(bold),
+            button_off: s(c(150, 154, 162, Color::DarkGray), c(214, 216, 221, Color::White)),
+            heading: s(mid, paper).add_modifier(bold),
             shadow: s(c(70, 84, 88, Color::DarkGray), c(8, 40, 44, Color::Black)),
             canvas: s(c(222, 224, 228, Color::Gray), c(18, 20, 28, Color::Black)),
             palette: rich.then_some([

@@ -310,6 +310,7 @@ impl Status {
             Item {
                 text: format!("{mark} {}", n.ssid),
                 detail: format!("{lock}{}", bars(n.strength)),
+                ..Item::default()
             }
         });
         let mut networks = f.wifi.iter().flat_map(|w| &w.networks);
