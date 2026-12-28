@@ -1,0 +1,8 @@
+{
+  "name": "Status",
+  "hidden": true,
+  "autostart": true,
+  "exec": [
+    "tiriva-status"
+  ]
+}

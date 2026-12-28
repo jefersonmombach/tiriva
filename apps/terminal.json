@@ -1,0 +1,7 @@
+{
+  "name": "Terminal",
+  "icon": "$",
+  "exec": [
+    "tiriva-terminal"
+  ]
+}

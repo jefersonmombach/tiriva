@@ -1,0 +1,5 @@
+{
+  "Terminal": "Terminal",
+  "Could not open {error}": "No se pudo abrir {error}",
+  "A program is running. Close again to end it.": "Hay un programa en ejecución. Cierre de nuevo para terminarlo."
+}

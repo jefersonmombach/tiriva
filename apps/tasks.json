@@ -1,0 +1,12 @@
+{
+  "name": "Tasks",
+  "names": {
+    "pt": "Tarefas",
+    "es": "Tareas"
+  },
+  "icon": "✓",
+  "exec": [
+    "python3",
+    "./tasks.py"
+  ]
+}

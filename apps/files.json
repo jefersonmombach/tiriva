@@ -1,0 +1,11 @@
+{
+  "name": "Files",
+  "names": {
+    "pt": "Arquivos",
+    "es": "Archivos"
+  },
+  "icon": "▤",
+  "exec": [
+    "tiriva-files"
+  ]
+}

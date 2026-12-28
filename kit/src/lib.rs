@@ -1,0 +1,547 @@
+//! Kit for building Tiriva apps.
+//!
+//! An app is an ordinary process. It describes its screen with [`Widget`]s and
+//! receives [`Event`]s; the desktop does the drawing. They talk in JSON, one
+//! message per line: events arrive on stdin, commands leave on stdout. So debug
+//! with `eprintln!`, never `println!`.
+//!
+//! See [`i18n`] for translating an app.
+
+mod errors;
+pub mod i18n;
+
+pub use errors::io_error;
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, Write};
+use std::sync::mpsc;
+
+/// Protocol version, given to apps in the `TIRIVA_PROTOCOL` variable.
+pub const PROTOCOL: u32 = 3;
+
+/// From the app to the desktop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    /// Opens the window. Sent again, it changes the title and, if given, the size.
+    Window {
+        title: String,
+        #[serde(default)]
+        width: u16,
+        #[serde(default)]
+        height: u16,
+    },
+    /// Replaces the whole content of the window.
+    View { body: Vec<Widget> },
+    /// Shows a brief notice in the corner of the screen.
+    Notify { text: String },
+    /// Sets the app's items on the taskbar, next to the clock.
+    Tray { items: Vec<TrayItem> },
+    /// Closes the window. The app goes on, to live on the taskbar.
+    CloseWindow,
+    /// Closes the window and ends the app.
+    Quit,
+}
+
+/// From the desktop to the app. `key` repeats the widget's key at the time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// Size of the usable area, on opening and on every change.
+    Resize { width: u16, height: u16 },
+    /// Button pressed.
+    Button { id: String },
+    /// List item selected.
+    Select { id: String, index: usize, key: String },
+    /// List item opened (Enter or double click).
+    Activate { id: String, index: usize, key: String },
+    /// Text of a field changed.
+    Change { id: String, value: String },
+    /// Enter inside a field.
+    Submit { id: String, value: String },
+    /// A key no widget used: "a", "Esc", "F2", "Ctrl+c", "Shift+Up"...
+    Key { key: String },
+    /// Size of a canvas, when it appears and on every change.
+    CanvasSize { id: String, width: u16, height: u16 },
+    /// Mouse over a canvas, in columns and rows from its corner.
+    Mouse {
+        id: String,
+        action: MouseAction,
+        button: MouseButton,
+        x: u16,
+        y: u16,
+    },
+    /// Text pasted with a canvas focused.
+    Paste { id: String, text: String },
+    /// Click or wheel on one of the app's taskbar items.
+    Tray { id: String, action: MouseAction },
+    /// The user asked to close. A second request kills the app.
+    Close,
+    /// Notice from one of the app's own threads, sent by [`Handle::wake`].
+    Wake { text: String },
+}
+
+/// Widgets are stacked from top to bottom.
+///
+/// The desktop owns the selection, the scrolling and the typed text. `selected`
+/// and `value` are initial values: they apply when the widget appears or when
+/// its `key` changes. This way a late view never undoes fast typing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "w", rename_all = "snake_case")]
+pub enum Widget {
+    Text {
+        text: String,
+        #[serde(default)]
+        style: Style,
+    },
+    /// Takes up the remaining space.
+    List {
+        id: String,
+        items: Vec<Item>,
+        #[serde(default)]
+        selected: usize,
+        #[serde(default)]
+        key: String,
+    },
+    Buttons {
+        items: Vec<Button>,
+    },
+    Input {
+        id: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        key: String,
+        /// Shows dots instead of the text, for passwords.
+        #[serde(default)]
+        secret: bool,
+    },
+    /// Free drawing: rows of colored spans. Shares the space with lists.
+    Canvas {
+        id: String,
+        rows: Vec<Vec<Span>>,
+        /// Column and row of the text cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<(u16, u16)>,
+        /// Gets every key, even Tab and the desktop shortcuts. Only F12 escapes.
+        #[serde(default)]
+        grab: bool,
+    },
+}
+
+/// A piece of text in a single style. In JSON it can be just a string.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SpanRepr")]
+pub struct Span {
+    pub text: String,
+    #[serde(flatten)]
+    pub look: Look,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<Color>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<Color>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub dim: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub reverse: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// In JSON: `4` (256-color palette) or `[255, 128, 0]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Color {
+    Index(u8),
+    Rgb(u8, u8, u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseAction {
+    Down,
+    Up,
+    Drag,
+    WheelUp,
+    WheelDown,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SpanRepr {
+    Plain(String),
+    Full {
+        text: String,
+        #[serde(flatten)]
+        look: Look,
+    },
+}
+
+impl From<SpanRepr> for Span {
+    fn from(r: SpanRepr) -> Self {
+        match r {
+            SpanRepr::Plain(text) => Span {
+                text,
+                look: Look::default(),
+            },
+            SpanRepr::Full { text, look } => Span { text, look },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    #[default]
+    Normal,
+    Strong,
+    Dim,
+    Error,
+}
+
+/// A short text on the taskbar.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrayItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub style: Style,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    pub id: String,
+    pub label: String,
+}
+
+/// A list item. In JSON it can be just a string.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ItemRepr")]
+pub struct Item {
+    pub text: String,
+    /// Short text aligned to the right.
+    pub detail: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ItemRepr {
+    Plain(String),
+    Full {
+        text: String,
+        #[serde(default)]
+        detail: String,
+    },
+}
+
+impl From<ItemRepr> for Item {
+    fn from(r: ItemRepr) -> Self {
+        match r {
+            ItemRepr::Plain(text) => Item {
+                text,
+                detail: String::new(),
+            },
+            ItemRepr::Full { text, detail } => Item { text, detail },
+        }
+    }
+}
+
+impl From<&str> for Span {
+    fn from(s: &str) -> Self {
+        Span {
+            text: s.into(),
+            look: Look::default(),
+        }
+    }
+}
+
+impl From<String> for Span {
+    fn from(text: String) -> Self {
+        Span {
+            text,
+            look: Look::default(),
+        }
+    }
+}
+
+impl From<&str> for Item {
+    fn from(s: &str) -> Self {
+        Item {
+            text: s.into(),
+            detail: String::new(),
+        }
+    }
+}
+
+impl From<String> for Item {
+    fn from(text: String) -> Self {
+        Item {
+            text,
+            detail: String::new(),
+        }
+    }
+}
+
+pub fn text(t: impl Into<String>) -> Widget {
+    Widget::Text {
+        text: t.into(),
+        style: Style::Normal,
+    }
+}
+
+pub fn styled(t: impl Into<String>, style: Style) -> Widget {
+    Widget::Text { text: t.into(), style }
+}
+
+pub fn list<T: Into<Item>>(id: &str, items: impl IntoIterator<Item = T>) -> Widget {
+    let items = items.into_iter().map(Into::into).collect();
+    Widget::List {
+        id: id.into(),
+        items,
+        selected: 0,
+        key: String::new(),
+    }
+}
+
+pub fn input(id: &str, value: impl Into<String>) -> Widget {
+    Widget::Input {
+        id: id.into(),
+        value: value.into(),
+        key: String::new(),
+        secret: false,
+    }
+}
+
+/// A field that hides what is typed.
+pub fn password(id: &str) -> Widget {
+    Widget::Input {
+        id: id.into(),
+        value: String::new(),
+        key: String::new(),
+        secret: true,
+    }
+}
+
+pub fn canvas(id: &str, rows: Vec<Vec<Span>>) -> Widget {
+    Widget::Canvas {
+        id: id.into(),
+        rows,
+        cursor: None,
+        grab: false,
+    }
+}
+
+pub fn buttons(items: &[(&str, &str)]) -> Widget {
+    let items = items.iter().map(|(id, label)| Button {
+        id: (*id).into(),
+        label: (*label).into(),
+    });
+    Widget::Buttons { items: items.collect() }
+}
+
+impl Widget {
+    /// Initial selection of a list.
+    pub fn selected(mut self, index: usize) -> Self {
+        if let Widget::List { selected, .. } = &mut self {
+            *selected = index;
+        }
+        self
+    }
+    /// Changing the key restarts the widget with its initial values.
+    pub fn key(mut self, k: impl Into<String>) -> Self {
+        match &mut self {
+            Widget::List { key, .. } | Widget::Input { key, .. } => *key = k.into(),
+            _ => {}
+        }
+        self
+    }
+}
+
+/// Lets the app talk to the desktop, and its threads wake it up.
+#[derive(Clone)]
+pub struct Handle(mpsc::Sender<Event>);
+
+impl Handle {
+    /// Delivers [`Event::Wake`] to the app. For threads running long tasks.
+    pub fn wake(&self, text: impl Into<String>) {
+        let _ = self.0.send(Event::Wake { text: text.into() });
+    }
+    pub fn notify(&self, text: impl Into<String>) {
+        send(&Command::Notify { text: text.into() });
+    }
+    /// Closes the window and ends the app, from any thread.
+    pub fn quit(&self) -> ! {
+        send(&Command::Quit);
+        std::process::exit(0)
+    }
+}
+
+pub trait App {
+    fn title(&self) -> String;
+    /// Describes the whole screen from the current state.
+    fn view(&self) -> Vec<Widget>;
+    fn update(&mut self, event: Event);
+    /// Initial window size, in columns and rows.
+    fn size(&self) -> (u16, u16) {
+        (46, 16)
+    }
+    fn start(&mut self, _handle: Handle) {}
+    /// Items to show on the taskbar. An app with any of them outlives its window:
+    /// it gets [`Event::Close`] and should make [`App::visible`] return `false`.
+    fn tray(&self) -> Vec<TrayItem> {
+        vec![]
+    }
+    /// Whether the window is open.
+    fn visible(&self) -> bool {
+        true
+    }
+    /// Return `false` to hold off closing (work in progress).
+    fn can_close(&mut self) -> bool {
+        true
+    }
+}
+
+fn send(cmd: &Command) {
+    let mut line = serde_json::to_string(cmd).expect("serializable command");
+    line.push('\n');
+    let mut out = std::io::stdout().lock();
+    // With no desktop on the other end there is nothing left to do.
+    if out.write_all(line.as_bytes()).and_then(|_| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+/// What the desktop is currently showing for this app.
+#[derive(Default)]
+struct Shown {
+    window: Option<(String, (u16, u16))>,
+    view: Vec<Widget>,
+    tray: Vec<TrayItem>,
+}
+
+impl Shown {
+    /// Sends only what changed.
+    fn update(&mut self, app: &impl App) {
+        let tray = app.tray();
+        if tray != self.tray {
+            send(&Command::Tray { items: tray.clone() });
+            self.tray = tray;
+        }
+        if !app.visible() {
+            if self.window.take().is_some() {
+                send(&Command::CloseWindow);
+            }
+            return;
+        }
+        let (title, size) = (app.title(), app.size());
+        let opening = self.window.is_none();
+        if self.window.as_ref() != Some(&(title.clone(), size)) {
+            let resized = self.window.as_ref().is_none_or(|(_, old)| *old != size);
+            // Zero keeps the size, which the user may have changed.
+            let (width, height) = if resized { size } else { (0, 0) };
+            send(&Command::Window {
+                title: title.clone(),
+                width,
+                height,
+            });
+            self.window = Some((title, size));
+        }
+        let view = app.view();
+        if opening || view != self.view {
+            send(&Command::View { body: view.clone() });
+            self.view = view;
+        }
+    }
+}
+
+/// Runs the app until its window is closed.
+pub fn run(mut app: impl App) {
+    let (tx, rx) = mpsc::channel();
+    app.start(Handle(tx.clone()));
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            // Unknown event: the desktop is newer than the app. Ignore it.
+            if let Ok(ev) = serde_json::from_str(&line) {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        }
+        std::process::exit(0); // the desktop is gone
+    });
+
+    let mut shown = Shown::default();
+    shown.update(&app);
+    while let Ok(first) = rx.recv() {
+        // Handle everything that already arrived, then redraw only once.
+        for ev in std::iter::once(first).chain(rx.try_iter()) {
+            if ev == Event::Close && app.tray().is_empty() && app.can_close() {
+                send(&Command::Quit);
+                return;
+            }
+            app.update(ev);
+        }
+        shown.update(&app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handwritten_json_is_accepted() {
+        let c: Command = serde_json::from_str(
+            r#"{"type":"view","body":[{"w":"text","text":"hi"},
+                {"w":"list","id":"l","items":["a",{"text":"b","detail":"2"}]},
+                {"w":"buttons","items":[{"id":"x","label":"X"}]},{"w":"input","id":"i"},
+                {"w":"canvas","id":"c","rows":[["a",{"text":"b","fg":4,"bg":[1,2,3],"bold":true}]]}]}"#,
+        )
+        .unwrap();
+        let Command::View { body } = c else { panic!() };
+        assert_eq!(body.len(), 5);
+        let Widget::Canvas { rows, .. } = &body[4] else {
+            panic!()
+        };
+        let look = Look {
+            fg: Some(Color::Index(4)),
+            bg: Some(Color::Rgb(1, 2, 3)),
+            bold: true,
+            ..Look::default()
+        };
+        assert_eq!(
+            rows[0],
+            [
+                Span {
+                    text: "a".into(),
+                    ..Span::default()
+                },
+                Span { text: "b".into(), look }
+            ]
+        );
+        let Widget::List { items, .. } = &body[1] else { panic!() };
+        assert_eq!((items[0].text.as_str(), items[1].detail.as_str()), ("a", "2"));
+    }
+}

@@ -1,0 +1,865 @@
+//! A window: content, focus and the interaction state of its widgets.
+//! Knows nothing about processes or the terminal; returns events to the caller.
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use std::collections::HashMap;
+use tiriva_kit::{Event, Look, MouseAction, MouseButton, Style as TextStyle, Widget};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::theme::Theme;
+
+pub const MIN_W: u16 = 24;
+pub const MIN_H: u16 = 7;
+
+#[derive(Default)]
+struct State {
+    key: String,
+    /// List item, button in the row, or cursor position in the field.
+    pos: usize,
+    scroll: usize,
+    /// Scroll to the selected item on the next draw.
+    follow: bool,
+    text: Vec<char>,
+    /// Last size reported to the app, for a canvas.
+    size: (u16, u16),
+}
+
+pub struct Window {
+    pub id: usize,
+    pub title: String,
+    pub rect: Rect,
+    /// Previous position, while maximized.
+    pub restore: Option<Rect>,
+    pub minimized: bool,
+    /// We already asked the app to close.
+    pub closing: bool,
+    body: Vec<Widget>,
+    states: HashMap<String, State>,
+    focus: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Part {
+    Title,
+    Minimize,
+    Maximize,
+    Close,
+    Corner,
+    Body,
+}
+
+/// Identifies a widget from one view to the next. Text takes no focus.
+fn focus_key(w: &Widget) -> Option<String> {
+    match w {
+        Widget::Text { .. } => None,
+        Widget::List { id, .. } | Widget::Input { id, .. } | Widget::Canvas { id, .. } => Some(id.clone()),
+        Widget::Buttons { items } => items.first().map(|b| format!("\0{}", b.id)),
+    }
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.split('\n') {
+        let mut line = String::new();
+        for word in raw.split_inclusive(' ') {
+            if !line.is_empty() && line.width() + word.trim_end().width() > width {
+                out.push(std::mem::take(&mut line));
+            }
+            for ch in word.chars() {
+                // Word longer than the line: break it.
+                if ch != ' ' && line.width() + ch.width().unwrap_or(0) > width {
+                    out.push(std::mem::take(&mut line));
+                }
+                line.push(ch);
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
+fn button_rects(items: &[tiriva_kit::Button], area: Rect) -> Vec<Rect> {
+    let (mut x, mut y) = (0, 0);
+    items
+        .iter()
+        .map(|b| {
+            let w = (b.label.width() as u16).saturating_add(2).min(area.width);
+            if x > 0 && x + w > area.width {
+                x = 0;
+                y += 1;
+            }
+            let r = Rect::new(area.x + x, area.y + y, w, 1);
+            x += w + 1;
+            r
+        })
+        .collect()
+}
+
+fn look_style(l: &Look, t: &Theme) -> Style {
+    let color = |c| match c {
+        tiriva_kit::Color::Index(n @ 0..=15) if t.palette.is_some() => {
+            let (r, g, b) = t.palette.unwrap()[n as usize];
+            Color::Rgb(r, g, b)
+        }
+        tiriva_kit::Color::Index(n) => Color::Indexed(n),
+        tiriva_kit::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    };
+    let mut m = Modifier::empty();
+    m.set(Modifier::BOLD, l.bold);
+    m.set(Modifier::DIM, l.dim);
+    m.set(Modifier::ITALIC, l.italic);
+    m.set(Modifier::UNDERLINED, l.underline);
+    m.set(Modifier::REVERSED, l.reverse);
+    Style {
+        fg: l.fg.map(color),
+        bg: l.bg.map(color),
+        ..Style::new().add_modifier(m)
+    }
+}
+
+fn layout(body: &[Widget], area: Rect) -> Vec<Rect> {
+    let fixed: Vec<Option<u16>> = body
+        .iter()
+        .map(|w| match w {
+            Widget::Text { text, .. } => Some(wrap(text, area.width as usize).len() as u16),
+            Widget::Input { .. } => Some(1),
+            Widget::Buttons { items } => {
+                let probe = Rect::new(0, 0, area.width, 1);
+                Some(button_rects(items, probe).last().map_or(0, |r| r.y + 1))
+            }
+            Widget::List { .. } | Widget::Canvas { .. } => None,
+        })
+        .collect();
+    let used: u32 = fixed.iter().flatten().map(|h| *h as u32).sum();
+    let mut free = (area.height as u32).saturating_sub(used) as u16;
+    let mut lists = fixed.iter().filter(|h| h.is_none()).count() as u16;
+    let mut y = area.y;
+    fixed
+        .into_iter()
+        .map(|h| {
+            let h = h.unwrap_or_else(|| {
+                let share = free / lists.max(1);
+                free -= share;
+                lists -= 1;
+                share
+            });
+            let r = Rect::new(area.x, y, area.width, h.min(area.bottom().saturating_sub(y)));
+            y += r.height;
+            r
+        })
+        .collect()
+}
+
+/// Writes at most `width` columns and never leaves the screen.
+pub fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, s: &str, style: Style) {
+    if buf.area.contains((x, y).into()) {
+        buf.set_stringn(x, y, s, width.min(buf.area.right() - x) as usize, style);
+    }
+}
+
+pub fn fill(buf: &mut Buffer, r: Rect, symbol: &str, style: Style) {
+    let r = r.intersection(buf.area);
+    for y in r.top()..r.bottom() {
+        // Half a wide character would misalign the line.
+        if r.x > 0 && buf[(r.x - 1, y)].symbol().width() > 1 {
+            buf[(r.x - 1, y)].set_symbol(" ");
+        }
+        for x in r.left()..r.right() {
+            buf[(x, y)].reset();
+            buf[(x, y)].set_symbol(symbol).set_style(style);
+        }
+    }
+}
+
+impl Window {
+    pub fn new(id: usize, title: String, rect: Rect) -> Self {
+        Window {
+            id,
+            title,
+            rect,
+            restore: None,
+            minimized: false,
+            closing: false,
+            body: Vec::new(),
+            states: HashMap::new(),
+            focus: None,
+        }
+    }
+
+    pub fn inner(&self) -> Rect {
+        let r = self.rect;
+        Rect::new(r.x + 2, r.y + 1, r.width.saturating_sub(4), r.height.saturating_sub(2))
+    }
+
+    /// What to tell the app after the window changed size.
+    pub fn resized(&mut self) -> Vec<Event> {
+        let i = self.inner();
+        let mut out = vec![Event::Resize {
+            width: i.width,
+            height: i.height,
+        }];
+        out.extend(self.canvas_sizes());
+        out
+    }
+
+    /// Canvases that are new or changed size.
+    pub fn canvas_sizes(&mut self) -> Vec<Event> {
+        let mut out = vec![];
+        for (w, r) in self.body.iter().zip(layout(&self.body, self.inner())) {
+            let Widget::Canvas { id, .. } = w else { continue };
+            let st = self.states.get_mut(id).unwrap();
+            if st.size != (r.width, r.height) {
+                st.size = (r.width, r.height);
+                out.push(Event::CanvasSize {
+                    id: id.clone(),
+                    width: r.width,
+                    height: r.height,
+                });
+            }
+        }
+        out
+    }
+
+    /// The focused widget wants every key for itself.
+    pub fn grabs(&self) -> bool {
+        let focused = self
+            .body
+            .iter()
+            .find(|w| self.focus.is_some() && focus_key(w) == self.focus);
+        matches!(focused, Some(Widget::Canvas { grab: true, .. }))
+    }
+
+    pub fn part_at(&self, x: u16, y: u16) -> Option<Part> {
+        let r = self.rect;
+        if !r.contains((x, y).into()) {
+            return None;
+        }
+        let from_right = r.right() - 1 - x;
+        Some(if y == r.y {
+            match from_right {
+                0..=2 => Part::Close,
+                3..=5 => Part::Maximize,
+                6..=8 => Part::Minimize,
+                _ => Part::Title,
+            }
+        } else if y == r.bottom() - 1 && from_right <= 1 {
+            Part::Corner
+        } else {
+            Part::Body
+        })
+    }
+
+    pub fn set_body(&mut self, body: Vec<Widget>) {
+        let mut old = std::mem::take(&mut self.states);
+        let mut new_input = None;
+        for w in &body {
+            let Some(k) = focus_key(w) else { continue };
+            let prev = old.remove(&k);
+            let st = match w {
+                Widget::List {
+                    items, selected, key, ..
+                } => {
+                    let mut st = match prev {
+                        Some(st) if st.key == *key => st,
+                        _ => State {
+                            key: key.clone(),
+                            pos: *selected,
+                            follow: true,
+                            ..State::default()
+                        },
+                    };
+                    st.pos = st.pos.min(items.len().saturating_sub(1));
+                    st
+                }
+                Widget::Input { value, key, .. } => match prev {
+                    Some(st) if st.key == *key => st,
+                    _ => {
+                        new_input = Some(k.clone());
+                        let text: Vec<char> = value.chars().collect();
+                        State {
+                            key: key.clone(),
+                            pos: text.len(),
+                            text,
+                            ..State::default()
+                        }
+                    }
+                },
+                Widget::Buttons { items } => {
+                    let mut st = prev.unwrap_or_default();
+                    st.pos = st.pos.min(items.len().saturating_sub(1));
+                    st
+                }
+                Widget::Canvas { .. } => prev.unwrap_or_default(),
+                Widget::Text { .. } => continue,
+            };
+            self.states.insert(k, st);
+        }
+        self.body = body;
+        if new_input.is_some() {
+            self.focus = new_input;
+        } else if !self.focus.as_ref().is_some_and(|f| self.states.contains_key(f)) {
+            let list = self.body.iter().find(|w| matches!(w, Widget::List { .. }));
+            self.focus = list
+                .or_else(|| self.body.iter().find(|w| focus_key(w).is_some()))
+                .and_then(focus_key);
+        }
+    }
+
+    fn cycle_focus(&mut self, back: bool) {
+        let keys: Vec<String> = self.body.iter().filter_map(focus_key).collect();
+        if keys.is_empty() {
+            return;
+        }
+        let at = keys.iter().position(|k| Some(k) == self.focus.as_ref()).unwrap_or(0);
+        let step = if back { keys.len() - 1 } else { 1 };
+        self.focus = Some(keys[(at + step) % keys.len()].clone());
+    }
+
+    pub fn key(&mut self, k: KeyEvent) -> Vec<Event> {
+        if self.grabs() {
+            return key_name(k).map(|key| Event::Key { key }).into_iter().collect();
+        }
+        match k.code {
+            KeyCode::Tab => {
+                self.cycle_focus(false);
+                return vec![];
+            }
+            KeyCode::BackTab => {
+                self.cycle_focus(true);
+                return vec![];
+            }
+            _ => {}
+        }
+        let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let rects = layout(&self.body, self.inner());
+        let at = self
+            .body
+            .iter()
+            .position(|w| self.focus.is_some() && focus_key(w) == self.focus);
+        if let (Some(i), true) = (at, plain) {
+            let page = rects[i].height.max(1) as usize;
+            let st = self.states.get_mut(self.focus.as_ref().unwrap()).unwrap();
+            let used = match &self.body[i] {
+                Widget::List { id, items, .. } => list_key(st, id, items.len(), page, k.code),
+                Widget::Input { id, .. } => input_key(st, id, k.code),
+                Widget::Buttons { items } => match k.code {
+                    KeyCode::Left => {
+                        st.pos = st.pos.saturating_sub(1);
+                        Some(vec![])
+                    }
+                    KeyCode::Right => {
+                        st.pos = (st.pos + 1).min(items.len() - 1);
+                        Some(vec![])
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => Some(vec![Event::Button {
+                        id: items[st.pos].id.clone(),
+                    }]),
+                    _ => None,
+                },
+                Widget::Text { .. } | Widget::Canvas { .. } => None,
+            };
+            if let Some(evs) = used {
+                return evs;
+            }
+        }
+        key_name(k).map(|key| Event::Key { key }).into_iter().collect()
+    }
+
+    pub fn paste(&mut self, s: &str) -> Vec<Event> {
+        let focused = |w: &Widget| matches!(w, Widget::Canvas { id, .. } if Some(id) == self.focus.as_ref());
+        if self.body.iter().any(focused) {
+            return vec![Event::Paste {
+                id: self.focus.clone().unwrap(),
+                text: s.into(),
+            }];
+        }
+        let mut out = vec![];
+        for ch in s.chars().filter(|c| !c.is_control()) {
+            let Some(k) = self.focus.clone() else { break };
+            if !self
+                .body
+                .iter()
+                .any(|w| matches!(w, Widget::Input { id, .. } if *id == k))
+            {
+                break;
+            }
+            out = input_key(self.states.get_mut(&k).unwrap(), &k, KeyCode::Char(ch)).unwrap_or_default();
+        }
+        out
+    }
+
+    fn widget_at(&self, x: u16, y: u16) -> Option<(usize, Rect)> {
+        let rects = layout(&self.body, self.inner());
+        rects.into_iter().enumerate().find(|(_, r)| r.contains((x, y).into()))
+    }
+
+    pub fn click(&mut self, x: u16, y: u16, double: bool) -> Vec<Event> {
+        let Some((i, r)) = self.widget_at(x, y) else {
+            return vec![];
+        };
+        let Some(k) = focus_key(&self.body[i]) else {
+            return vec![];
+        };
+        let st = self.states.get_mut(&k).unwrap();
+        self.focus = Some(k);
+        match &self.body[i] {
+            Widget::List { id, items, .. } => {
+                if items.len() > r.height as usize && x == r.right() - 1 {
+                    self.drag_scroll(i, y);
+                    return vec![];
+                }
+                let index = st.scroll + (y - r.y) as usize;
+                if index >= items.len() {
+                    return vec![];
+                }
+                let again = st.pos == index;
+                st.pos = index;
+                let (id, key) = (id.clone(), st.key.clone());
+                vec![if double && again {
+                    Event::Activate { id, index, key }
+                } else {
+                    Event::Select { id, index, key }
+                }]
+            }
+            Widget::Buttons { items } => {
+                let hit = button_rects(items, r).iter().position(|b| b.contains((x, y).into()));
+                hit.map(|b| {
+                    st.pos = b;
+                    Event::Button {
+                        id: items[b].id.clone(),
+                    }
+                })
+                .into_iter()
+                .collect()
+            }
+            Widget::Input { .. } => {
+                let start = input_start(st, r.width);
+                let mut col = r.x + 1;
+                st.pos = start;
+                while st.pos < st.text.len() {
+                    col += st.text[st.pos].width().unwrap_or(0) as u16;
+                    if col > x {
+                        break;
+                    }
+                    st.pos += 1;
+                }
+                vec![]
+            }
+            Widget::Text { .. } | Widget::Canvas { .. } => vec![],
+        }
+    }
+
+    /// Index of the canvas at this point.
+    pub fn canvas_at(&self, x: u16, y: u16) -> Option<usize> {
+        let (i, _) = self.widget_at(x, y)?;
+        matches!(self.body[i], Widget::Canvas { .. }).then_some(i)
+    }
+
+    /// Mouse event for a canvas. Outside it (while dragging), uses the edge.
+    pub fn canvas_mouse(
+        &mut self,
+        i: usize,
+        action: MouseAction,
+        button: MouseButton,
+        x: u16,
+        y: u16,
+    ) -> Option<Event> {
+        let r = *layout(&self.body, self.inner()).get(i)?;
+        let Widget::Canvas { id, .. } = self.body.get(i)? else {
+            return None;
+        };
+        if action == MouseAction::Down {
+            self.focus = Some(id.clone());
+        }
+        let x = x.clamp(r.x, (r.right() - 1).max(r.x)) - r.x;
+        let y = y.clamp(r.y, (r.bottom().max(1) - 1).max(r.y)) - r.y;
+        Some(Event::Mouse {
+            id: id.clone(),
+            action,
+            button,
+            x,
+            y,
+        })
+    }
+
+    /// Index of the list whose scrollbar is at this point.
+    pub fn scrollbar_at(&self, x: u16, y: u16) -> Option<usize> {
+        let (i, r) = self.widget_at(x, y)?;
+        let Widget::List { items, .. } = &self.body[i] else {
+            return None;
+        };
+        (items.len() > r.height as usize && x == r.right() - 1).then_some(i)
+    }
+
+    pub fn drag_scroll(&mut self, widget: usize, y: u16) {
+        let Some(r) = layout(&self.body, self.inner()).get(widget).copied() else {
+            return;
+        };
+        let Some(Widget::List { id, items, .. }) = self.body.get(widget) else {
+            return;
+        };
+        let max = items.len().saturating_sub(r.height as usize);
+        let span = r.height.saturating_sub(1).max(1) as usize;
+        let at = (y.saturating_sub(r.y) as usize).min(span);
+        let st = self.states.get_mut(id).unwrap();
+        st.scroll = (at * max + span / 2) / span;
+        st.follow = false;
+    }
+
+    pub fn wheel(&mut self, x: u16, y: u16, down: bool) {
+        let Some((i, r)) = self.widget_at(x, y) else { return };
+        let Widget::List { id, items, .. } = &self.body[i] else {
+            return;
+        };
+        let st = self.states.get_mut(id).unwrap();
+        let max = items.len().saturating_sub(r.height as usize);
+        st.scroll = if down {
+            (st.scroll + 3).min(max)
+        } else {
+            st.scroll.saturating_sub(3)
+        };
+        st.follow = false;
+    }
+
+    /// Draws the window. Returns where the text cursor goes, if any.
+    pub fn draw(&mut self, buf: &mut Buffer, t: &Theme, active: bool) -> Option<(u16, u16)> {
+        let r = self.rect;
+        // Shadow: keeps the letters behind it, only darker.
+        for y in r.y + 1..=r.bottom() {
+            let from = if y == r.bottom() { r.x + 2 } else { r.right() };
+            for x in from..r.right() + 2 {
+                if let Some(c) = buf.cell_mut((x, y)) {
+                    c.set_style(t.shadow);
+                }
+            }
+        }
+        fill(buf, r, " ", t.body);
+        for y in r.y + 1..r.bottom() - 1 {
+            put(buf, r.x, y, 1, "│", t.dim);
+            put(buf, r.right() - 1, y, 1, "│", t.dim);
+        }
+        let bottom = format!("└{}◢", "─".repeat(r.width as usize - 2));
+        put(buf, r.x, r.bottom() - 1, r.width, &bottom, t.dim);
+
+        let ts = if active { t.title } else { t.title_off };
+        fill(buf, Rect::new(r.x, r.y, r.width, 1), " ", ts);
+        put(buf, r.x + 1, r.y, r.width.saturating_sub(11), &self.title, ts);
+        let max = if self.restore.is_some() { "[=]" } else { "[+]" };
+        put(buf, r.right() - 9, r.y, 9, &format!("[_]{max}[x]"), ts);
+
+        let mut cursor = None;
+        for (i, a) in layout(&self.body, self.inner()).into_iter().enumerate() {
+            if a.height == 0 {
+                continue;
+            }
+            let k = focus_key(&self.body[i]);
+            let focused = active && k.is_some() && k == self.focus;
+            let st = k.and_then(|k| self.states.get_mut(&k));
+            match (&self.body[i], st) {
+                (Widget::Text { text, style }, _) => {
+                    let s = match style {
+                        TextStyle::Normal => t.body,
+                        TextStyle::Strong => t.strong,
+                        TextStyle::Dim => t.dim,
+                        TextStyle::Error => t.error,
+                    };
+                    for (n, l) in wrap(text, a.width as usize).iter().take(a.height as usize).enumerate() {
+                        put(buf, a.x, a.y + n as u16, a.width, l, s);
+                    }
+                }
+                (Widget::Buttons { items }, Some(st)) => {
+                    for (n, (b, br)) in items.iter().zip(button_rects(items, a)).enumerate() {
+                        if br.y < a.bottom() {
+                            let s = if focused && n == st.pos { t.button_on } else { t.button };
+                            put(buf, br.x, br.y, br.width, &format!(" {} ", b.label), s);
+                        }
+                    }
+                }
+                (Widget::Input { secret, .. }, Some(st)) => {
+                    fill(buf, a, " ", t.field);
+                    let start = input_start(st, a.width);
+                    let show = |c: &[char]| -> String { c.iter().map(|c| if *secret { '•' } else { *c }).collect() };
+                    put(
+                        buf,
+                        a.x + 1,
+                        a.y,
+                        a.width.saturating_sub(2),
+                        &show(&st.text[start..]),
+                        t.field,
+                    );
+                    if focused {
+                        cursor = Some((a.x + 1 + show(&st.text[start..st.pos]).width() as u16, a.y));
+                    }
+                }
+                (Widget::Canvas { rows, cursor: at, .. }, Some(_)) => {
+                    fill(buf, a, " ", t.canvas);
+                    for (row, y) in rows.iter().zip(a.y..a.bottom()) {
+                        let mut x = a.x;
+                        for span in row {
+                            if x >= a.right() {
+                                break;
+                            }
+                            put(buf, x, y, a.right() - x, &span.text, look_style(&span.look, t));
+                            x = x.saturating_add(span.text.width() as u16);
+                        }
+                    }
+                    if let (true, Some((x, y))) = (focused, *at) {
+                        if x < a.width && y < a.height {
+                            cursor = Some((a.x + x, a.y + y));
+                        }
+                    }
+                }
+                (Widget::List { items, .. }, Some(st)) => {
+                    fill(buf, a, " ", t.field);
+                    let h = a.height as usize;
+                    if std::mem::take(&mut st.follow) {
+                        st.scroll = st.scroll.min(st.pos).max((st.pos + 1).saturating_sub(h));
+                    }
+                    let max = items.len().saturating_sub(h);
+                    st.scroll = st.scroll.min(max);
+                    let w = a.width - (max > 0) as u16;
+                    for (n, item) in items.iter().enumerate().skip(st.scroll).take(h) {
+                        let y = a.y + (n - st.scroll) as u16;
+                        let (s, d) = match (n == st.pos, focused) {
+                            (true, true) => (t.select, t.select),
+                            (true, false) => (t.select_off, t.select_off),
+                            _ => (t.field, t.detail),
+                        };
+                        fill(buf, Rect::new(a.x, y, w, 1), " ", s);
+                        let dw = (item.detail.width() as u16).min(w / 2);
+                        let gap = if dw > 0 { dw + 2 } else { 1 };
+                        put(buf, a.x + 1, y, w.saturating_sub(gap + 1), &item.text, s);
+                        put(buf, (a.x + w).saturating_sub(dw + 1), y, dw, &item.detail, d);
+                    }
+                    if max > 0 {
+                        let size = (h * h / items.len()).clamp(1, h);
+                        let top = (st.scroll * (h - size) + max / 2) / max;
+                        for n in 0..h {
+                            let sym = if (top..top + size).contains(&n) { "█" } else { "░" };
+                            put(buf, a.right() - 1, a.y + n as u16, 1, sym, t.detail);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        cursor
+    }
+}
+
+fn list_key(st: &mut State, id: &str, len: usize, page: usize, code: KeyCode) -> Option<Vec<Event>> {
+    let last = len.saturating_sub(1);
+    let to = match code {
+        KeyCode::Up => st.pos.saturating_sub(1),
+        KeyCode::Down => st.pos + 1,
+        KeyCode::PageUp => st.pos.saturating_sub(page),
+        KeyCode::PageDown => st.pos + page,
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        KeyCode::Enter if len > 0 => {
+            return Some(vec![Event::Activate {
+                id: id.into(),
+                index: st.pos,
+                key: st.key.clone(),
+            }])
+        }
+        _ => return None,
+    }
+    .min(last);
+    st.follow = true;
+    if to == st.pos {
+        return Some(vec![]);
+    }
+    st.pos = to;
+    Some(vec![Event::Select {
+        id: id.into(),
+        index: to,
+        key: st.key.clone(),
+    }])
+}
+
+fn input_key(st: &mut State, id: &str, code: KeyCode) -> Option<Vec<Event>> {
+    let before = st.text.len();
+    match code {
+        KeyCode::Left => st.pos = st.pos.saturating_sub(1),
+        KeyCode::Right => st.pos = (st.pos + 1).min(st.text.len()),
+        KeyCode::Home => st.pos = 0,
+        KeyCode::End => st.pos = st.text.len(),
+        KeyCode::Backspace if st.pos > 0 => {
+            st.pos -= 1;
+            st.text.remove(st.pos);
+        }
+        KeyCode::Delete if st.pos < st.text.len() => {
+            st.text.remove(st.pos);
+        }
+        KeyCode::Backspace | KeyCode::Delete => {}
+        KeyCode::Char(c) => {
+            st.text.insert(st.pos, c);
+            st.pos += 1;
+        }
+        KeyCode::Enter => {
+            return Some(vec![Event::Submit {
+                id: id.into(),
+                value: st.text.iter().collect(),
+            }])
+        }
+        _ => return None,
+    }
+    Some(if st.text.len() == before {
+        vec![]
+    } else {
+        vec![Event::Change {
+            id: id.into(),
+            value: st.text.iter().collect(),
+        }]
+    })
+}
+
+/// First visible character, so the cursor fits in the field.
+fn input_start(st: &State, width: u16) -> usize {
+    let room = width.saturating_sub(3) as usize;
+    let (mut start, mut used) = (st.pos, 0);
+    while start > 0 {
+        used += st.text[start - 1].width().unwrap_or(0);
+        if used > room {
+            break;
+        }
+        start -= 1;
+    }
+    start
+}
+
+fn key_name(k: KeyEvent) -> Option<String> {
+    let base = match k.code {
+        KeyCode::BackTab => return Some("Shift+Tab".into()),
+        KeyCode::Tab => "Tab".into(),
+        KeyCode::Char(' ') => "Space".into(),
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::F(n) => format!("F{n}"),
+        KeyCode::Enter => "Enter".into(),
+        KeyCode::Esc => "Esc".into(),
+        KeyCode::Backspace => "Backspace".into(),
+        KeyCode::Delete => "Delete".into(),
+        KeyCode::Insert => "Insert".into(),
+        KeyCode::Left => "Left".into(),
+        KeyCode::Right => "Right".into(),
+        KeyCode::Up => "Up".into(),
+        KeyCode::Down => "Down".into(),
+        KeyCode::Home => "Home".into(),
+        KeyCode::End => "End".into(),
+        KeyCode::PageUp => "PageUp".into(),
+        KeyCode::PageDown => "PageDown".into(),
+        _ => return None,
+    };
+    let mut s = String::new();
+    if k.modifiers.contains(KeyModifiers::CONTROL) {
+        s += "Ctrl+";
+    }
+    if k.modifiers.contains(KeyModifiers::ALT) {
+        s += "Alt+";
+    }
+    // For letters, Shift already shows in the character itself.
+    if k.modifiers.contains(KeyModifiers::SHIFT) && !matches!(k.code, KeyCode::Char(_)) {
+        s += "Shift+";
+    }
+    Some(s + &base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiriva_kit::{buttons, input, list, text};
+
+    fn win(body: Vec<Widget>) -> Window {
+        let mut w = Window::new(1, "t".into(), Rect::new(0, 0, 30, 10));
+        w.set_body(body);
+        w
+    }
+    fn press(w: &mut Window, c: KeyCode) -> Vec<Event> {
+        w.key(KeyEvent::new(c, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn a_late_view_does_not_undo_the_selection() {
+        let view = || vec![list("l", ["a", "b", "c"]).key("x")];
+        let mut w = win(view());
+        press(&mut w, KeyCode::Down);
+        press(&mut w, KeyCode::Down);
+        w.set_body(view());
+        let Event::Activate { index, .. } = &press(&mut w, KeyCode::Enter)[0] else {
+            panic!()
+        };
+        assert_eq!(*index, 2);
+        w.set_body(vec![list("l", ["a", "b"]).key("y")]);
+        let Event::Activate { index, .. } = &press(&mut w, KeyCode::Enter)[0] else {
+            panic!()
+        };
+        assert_eq!(*index, 0);
+    }
+
+    #[test]
+    fn a_new_input_takes_focus_and_accented_text() {
+        let mut w = win(vec![list("l", ["a"])]);
+        w.set_body(vec![list("l", ["a"]), input("n", "açã")]);
+        press(&mut w, KeyCode::Backspace);
+        assert_eq!(
+            press(&mut w, KeyCode::Char('ô')),
+            [Event::Change {
+                id: "n".into(),
+                value: "açô".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_click_hits_a_button_that_wrapped() {
+        let b = [("a", "A first button"), ("b", "A second one")];
+        let mut w = win(vec![text("x"), buttons(&b)]);
+        assert_eq!(w.click(3, 3, false), [Event::Button { id: "b".into() }]);
+    }
+
+    #[test]
+    fn a_grabbing_canvas_gets_tab_and_relative_mouse() {
+        let mut w = win(vec![Widget::Canvas {
+            id: "c".into(),
+            rows: vec![],
+            cursor: None,
+            grab: true,
+        }]);
+        assert_eq!(
+            w.canvas_sizes(),
+            [Event::CanvasSize {
+                id: "c".into(),
+                width: 26,
+                height: 8
+            }]
+        );
+        assert_eq!(w.canvas_sizes(), []);
+        assert_eq!(press(&mut w, KeyCode::Tab), [Event::Key { key: "Tab".into() }]);
+        let i = w.canvas_at(2, 1).unwrap();
+        let Some(Event::Mouse { x, y, .. }) = w.canvas_mouse(i, MouseAction::Drag, MouseButton::Left, 99, 99) else {
+            panic!()
+        };
+        assert_eq!((x, y), (25, 7));
+    }
+
+    #[test]
+    fn draws_at_any_size_without_panicking() {
+        for (cols, rows) in [(24, 7), (30, 10), (80, 24)] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, cols, rows));
+            let items: Vec<String> = (0..50).map(|n| format!("日本語 {n}")).collect();
+            let mut w = win(vec![
+                text("a b c ".repeat(20)),
+                list("l", items),
+                input("i", "x".repeat(90)),
+            ]);
+            for r in [Rect::new(0, 0, 24, 7), Rect::new(cols - 24, rows - 7, 24, 7)] {
+                w.rect = r;
+                w.draw(&mut buf, &Theme::detect(), true);
+            }
+        }
+    }
+}

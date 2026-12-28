@@ -1,0 +1,12 @@
+{
+  "Menu": "Menú",
+  "Quit": "Salir",
+  "No apps found in {path}": "No hay aplicaciones en {path}",
+  "Could not open {name}: {error}": "No se pudo abrir {name}: {error}",
+  "Some apps are still open. Repeat to quit anyway.": "Aún hay aplicaciones abiertas. Repita para salir de todos modos.",
+  "{name} sent an invalid message: {error}": "{name} envió un mensaje no válido: {error}",
+  "{name} stopped with an error. See {path}": "{name} se cerró con un error. Consulte {path}",
+  "{name} sent content before opening its window": "{name} envió contenido antes de abrir su ventana",
+  "Screen too small": "Pantalla demasiado pequeña",
+  "\"exec\" is empty": "\"exec\" está vacío"
+}
