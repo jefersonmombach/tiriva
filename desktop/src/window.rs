@@ -634,9 +634,9 @@ impl Window {
                         put(buf, a.x + 1, y, w.saturating_sub(gap + 1), &item.text, s);
                         put(buf, (a.x + w).saturating_sub(dw + 1), y, dw, &item.detail, d);
                     }
-                    if max > 0 {
-                        let size = (h * h / items.len()).clamp(1, h);
-                        let top = (st.scroll * (h - size) + max / 2) / max;
+                    let size = (h * h / items.len().max(1)).clamp(1, h);
+                    // No scrollbar when everything fits.
+                    if let Some(top) = (st.scroll * (h - size) + max / 2).checked_div(max) {
                         for n in 0..h {
                             let sym = if (top..top + size).contains(&n) { "█" } else { "░" };
                             put(buf, a.right() - 1, a.y + n as u16, 1, sym, t.detail);

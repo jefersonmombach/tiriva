@@ -1,5 +1,7 @@
 # Tiriva
 
+[![CI](https://github.com/jefersonmombach/tiriva/actions/workflows/ci.yml/badge.svg)](https://github.com/jefersonmombach/tiriva/actions/workflows/ci.yml)
+
 A lightweight text-mode desktop for Linux: floating windows, mouse, menu and
 taskbar, all inside a terminal. Tiriva is a small Brazilian parakeet.
 
@@ -197,6 +199,15 @@ the same permissions as your user: only install the ones you trust.
 Text editor, Bluetooth, screen brightness, choosing the sound output and system
 notifications. In the terminal, making the window narrower cuts old lines instead
 of wrapping them again.
+
+## Contributing
+
+Every push and pull request is checked on GitHub. To run the same checks before
+sending yours:
+
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace --locked
 
 ## License
 
