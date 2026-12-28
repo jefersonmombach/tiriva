@@ -1,0 +1,16 @@
+{
+  "Application Finder": "Buscador de aplicaciones",
+  "Preferences": "Preferencias",
+  "Launch": "Lanzar",
+  "Close after opening a program": "Cerrar después de abrir un programa",
+  "Show the most used first": "Mostrar antes los más usados",
+  "Forget the programs used": "Olvidar los programas usados",
+  "Back": "Volver",
+  "Run \"{command}\"": "Ejecutar \"{command}\"",
+  "In a terminal window": "En una ventana de terminal",
+  "Nothing found": "No se encontró nada",
+  "Programs: {n}": "Programas: {n}",
+  "Could not open {name}: {error}": "No se pudo abrir {name}: {error}",
+  "Could not save: {error}": "No se pudo guardar: {error}",
+  "there is no graphical screen here": "aquí no hay pantalla gráfica"
+}

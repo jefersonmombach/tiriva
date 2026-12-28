@@ -220,6 +220,16 @@ fn list_area(header: &[Header], r: Rect) -> Rect {
     Rect::new(r.x, r.y + titles, r.width, r.height - titles)
 }
 
+/// Lines each item takes: two when some have a note.
+fn lines(items: &[Item]) -> u16 {
+    1 + items.iter().any(|i| !i.note.is_empty()) as u16
+}
+
+/// Items of a list that fit in a space.
+fn capacity(items: &[Item], r: Rect) -> usize {
+    (r.height / lines(items)) as usize
+}
+
 /// The columns of a table that fit, as offset and width.
 fn table_columns(header: &[Header], width: u16) -> Vec<(u16, u16)> {
     const ENOUGH: u16 = 18;
@@ -458,9 +468,15 @@ impl Window {
         let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let places = layout(&self.body, self.inner());
-        let focused = |(w, _): &&(&Widget, Rect)| self.focus.is_some() && focus_key(w) == self.focus;
+        // In a search, the field gives these keys to the list.
+        let vertical = matches!(
+            k.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+        );
+        let target = self.driven().filter(|_| vertical).or(self.focus.clone());
+        let focused = |(w, _): &&(&Widget, Rect)| target.is_some() && focus_key(w) == target;
         if let Some((widget, r)) = places.iter().find(focused) {
-            let st = self.states.get_mut(self.focus.as_ref().unwrap()).unwrap();
+            let st = self.states.get_mut(target.as_ref().unwrap()).unwrap();
             let used = match widget {
                 Widget::List {
                     id, items, multi: true, ..
@@ -476,7 +492,7 @@ impl Window {
                     multi,
                     ..
                 } => {
-                    let page = list_area(header, *r).height.max(1) as usize;
+                    let page = capacity(items, list_area(header, *r)).max(1);
                     list_key(st, id, items, *multi, page, k.code, shift)
                 }
                 Widget::Input { id, .. } => input_key(st, id, k.code),
@@ -504,6 +520,16 @@ impl Window {
             if let Some(evs) = used {
                 return evs;
             }
+        }
+        // In a search, typing goes to its field from anywhere.
+        let search = places.iter().find_map(|(w, _)| match w {
+            Widget::Input { id, list, .. } if !list.is_empty() => Some(id.clone()),
+            _ => None,
+        });
+        if let (Some(id), KeyCode::Char(_) | KeyCode::Backspace, true) = (search, k.code, plain) {
+            let evs = input_key(self.states.get_mut(&id).unwrap(), &id, k.code);
+            self.focus = Some(id);
+            return evs.unwrap_or_default();
         }
         key_name(k).map(|key| Event::Key { key }).into_iter().collect()
     }
@@ -542,15 +568,23 @@ impl Window {
             .iter()
             .find(|(w, _)| self.focus.is_some() && focus_key(w) == self.focus);
         match focused {
-            Some((Widget::List { header, .. }, r)) => {
+            Some((Widget::List { header, items, .. }, r)) => {
                 let st = &self.states[self.focus.as_ref().unwrap()];
-                let row = st.pos.saturating_sub(st.scroll) as u16;
+                let row = st.pos.saturating_sub(st.scroll) as u16 * lines(items);
                 let r = list_area(header, *r);
                 (r.x + 4, r.y + row.min(r.height) + 1)
             }
             Some((_, r)) => (r.x, r.y + 1),
             None => (self.rect.x + 2, self.rect.y + 1),
         }
+    }
+
+    /// The list moved by the focused field, if any.
+    fn driven(&self) -> Option<String> {
+        flat(&self.body).into_iter().find_map(|w| match w {
+            Widget::Input { id, list, .. } if !list.is_empty() && self.focus.as_ref() == Some(id) => Some(list.clone()),
+            _ => None,
+        })
     }
 
     /// Right click: selects what is under the pointer and reports it.
@@ -576,7 +610,7 @@ impl Window {
         }
         self.focus = Some(id.clone());
         let st = self.states.get_mut(id).unwrap();
-        let index = Some(st.scroll + (y - r.y) as usize).filter(|i| *i < items.len());
+        let index = Some(st.scroll + ((y - r.y) / lines(items)) as usize).filter(|i| *i < items.len());
         if index.is_some_and(|i| items[i].heading) {
             return vec![];
         }
@@ -598,6 +632,7 @@ impl Window {
     }
 
     pub fn click(&mut self, x: u16, y: u16, double: bool, modifiers: KeyModifiers) -> Vec<Event> {
+        let driven = self.driven();
         let places = layout(&self.body, self.inner());
         let hit = places
             .into_iter()
@@ -611,7 +646,9 @@ impl Window {
         };
         let st = self.states.get_mut(&k).unwrap();
         // A list that opens with a click is a way to somewhere, not a place to be.
-        if !matches!(widget, Widget::List { click_opens: true, .. }) {
+        // And the list of a search is still being searched.
+        let searched = matches!(widget, Widget::List { id, .. } if driven.as_ref() == Some(id));
+        if !searched && !matches!(widget, Widget::List { click_opens: true, .. }) {
             self.focus = Some(k);
         }
         match widget {
@@ -630,11 +667,11 @@ impl Window {
                     let event = |column| Event::Header { id: id.clone(), column };
                     return column.map(event).into_iter().collect();
                 }
-                if items.len() > r.height as usize && x == r.right() - 1 {
+                if items.len() > capacity(items, r) && x == r.right() - 1 {
                     self.drag_scroll(i, y);
                     return vec![];
                 }
-                let index = st.scroll + (y - r.y) as usize;
+                let index = st.scroll + ((y - r.y) / lines(items)) as usize;
                 if index >= items.len() {
                     // Clicking on nothing selects nothing.
                     if *multi && !st.marks.is_empty() {
@@ -732,7 +769,7 @@ impl Window {
             return None;
         };
         let r = list_area(header, r);
-        (items.len() > r.height as usize && x == r.right() - 1 && y >= r.y).then_some(i)
+        (items.len() > capacity(items, r) && x == r.right() - 1 && y >= r.y).then_some(i)
     }
 
     pub fn drag_scroll(&mut self, widget: usize, y: u16) {
@@ -741,7 +778,7 @@ impl Window {
             return;
         };
         let r = list_area(header, *r);
-        let max = items.len().saturating_sub(r.height as usize);
+        let max = items.len().saturating_sub(capacity(items, r));
         let span = r.height.saturating_sub(1).max(1) as usize;
         let at = (y.saturating_sub(r.y) as usize).min(span);
         let st = self.states.get_mut(id).unwrap();
@@ -757,7 +794,7 @@ impl Window {
         };
         let r = list_area(header, r);
         let st = self.states.get_mut(id).unwrap();
-        let max = items.len().saturating_sub(r.height as usize);
+        let max = items.len().saturating_sub(capacity(items, r));
         st.scroll = if down {
             (st.scroll + 3).min(max)
         } else {
@@ -793,12 +830,13 @@ impl Window {
         put(buf, r.right() - 9, r.y, 9, &format!("[_]{max}[x]"), ts);
 
         let mut cursor = None;
+        let driven = self.driven();
         for (widget, a) in layout(&self.body, self.inner()) {
             if a.height == 0 || a.width == 0 {
                 continue;
             }
             let k = focus_key(widget);
-            let focused = active && k.is_some() && k == self.focus;
+            let focused = active && k.is_some() && (k == self.focus || k == driven);
             let st = k.and_then(|k| self.states.get_mut(&k));
             match (widget, st) {
                 (Widget::Text { text, style }, _) => {
@@ -907,7 +945,7 @@ fn draw_items(
     focused: bool,
     a: Rect,
 ) {
-    let h = a.height as usize;
+    let (h, tall) = (capacity(items, a), lines(items));
     if h == 0 {
         return;
     }
@@ -918,7 +956,7 @@ fn draw_items(
     st.scroll = st.scroll.min(max);
     let w = a.width - (max > 0) as u16;
     for (n, item) in items.iter().enumerate().skip(st.scroll).take(h) {
-        let y = a.y + (n - st.scroll) as u16;
+        let y = a.y + (n - st.scroll) as u16 * tall;
         if item.heading {
             put(buf, a.x + 1, y, w.saturating_sub(1), &item.text, t.heading);
             continue;
@@ -929,12 +967,38 @@ fn draw_items(
             (true, false) => (t.select_off, t.select_off),
             _ => (t.field, t.detail),
         };
-        fill(buf, Rect::new(a.x, y, w, 1), " ", s);
+        fill(buf, Rect::new(a.x, y, w, tall), " ", s);
         // The keyboard may be on an item that is not selected.
         if multi && focused && n == st.pos && !on {
             s = s.add_modifier(Modifier::UNDERLINED);
         }
         let mut x = a.x + 1;
+        if tall > 1 {
+            // Room for a colored tile, a name that stands out and its note.
+            if !item.icon.is_empty() {
+                let color = item.color.unwrap_or(tiriva_kit::Color::Index(8));
+                let look = |fg, bg| Look {
+                    fg,
+                    bg,
+                    ..Look::default()
+                };
+                let tile = look_style(&look(Some(tiriva_kit::Color::Index(15)), Some(color)), t);
+                put(buf, x, y, 3, &format!(" {} ", item.icon), tile);
+                put(
+                    buf,
+                    x,
+                    y + 1,
+                    3,
+                    "▀▀▀",
+                    s.patch(look_style(&look(Some(color), None), t)),
+                );
+            }
+            x += 4;
+            let room = (a.x + w).saturating_sub(x + 1);
+            put(buf, x, y, room, &item.text, s.add_modifier(Modifier::BOLD));
+            put(buf, x, y + 1, room, &item.note, d);
+            continue;
+        }
         if !item.icon.is_empty() {
             let look = Look {
                 fg: item.color.filter(|_| !(on && focused)),
@@ -963,10 +1027,11 @@ fn draw_items(
             }
         }
     }
-    let size = (h * h / items.len().max(1)).clamp(1, h);
+    let rows = a.height as usize;
+    let size = (rows * h / items.len().max(1)).clamp(1, rows);
     // No scrollbar when everything fits.
-    if let Some(top) = (st.scroll * (h - size) + max / 2).checked_div(max) {
-        for n in 0..h {
+    if let Some(top) = (st.scroll * (rows - size) + max / 2).checked_div(max) {
+        for n in 0..rows {
             let sym = if (top..top + size).contains(&n) { "█" } else { "░" };
             put(buf, a.right() - 1, a.y + n as u16, 1, sym, t.detail);
         }
@@ -1112,7 +1177,7 @@ fn input_start(st: &State, width: u16) -> usize {
     start
 }
 
-fn key_name(k: KeyEvent) -> Option<String> {
+pub fn key_name(k: KeyEvent) -> Option<String> {
     let base = match k.code {
         KeyCode::BackTab => return Some("Shift+Tab".into()),
         KeyCode::Tab => "Tab".into(),
@@ -1314,6 +1379,33 @@ mod tests {
         assert_eq!(press(&mut w, KeyCode::Enter), [Event::Button { id: "yes".into() }]);
         w.set_body(table());
         assert_eq!(w.focus.as_deref(), Some("files"));
+    }
+
+    #[test]
+    fn searching_a_list_with_notes() {
+        let item = |t: &str| Item {
+            text: t.into(),
+            note: "note".into(),
+            icon: "x".into(),
+            ..Item::default()
+        };
+        let items: Vec<Item> = (0..9).map(|n| item(&format!("item {n}"))).collect();
+        let mut w = win(vec![input("search", "").moves("found"), list("found", items)]);
+        w.draw(&mut Buffer::empty(Rect::new(0, 0, 30, 10)), &Theme::detect(), true);
+        let at = |evs: Vec<Event>| match &evs[..] {
+            [Event::Select { index, .. } | Event::Activate { index, .. }] => *index,
+            _ => panic!("{evs:?}"),
+        };
+        assert_eq!(at(press(&mut w, KeyCode::Down)), 1);
+        assert_eq!(at(press(&mut w, KeyCode::PageDown)), 4); // three fit
+        assert_eq!(press(&mut w, KeyCode::Char('a')).len(), 1); // still typing
+        let none = KeyModifiers::NONE;
+        assert_eq!(at(w.click(5, 5, false, none)), 1); // second line of the second
+        assert_eq!(w.focus.as_deref(), Some("search"));
+        w.cycle_focus(false);
+        assert_eq!(press(&mut w, KeyCode::Char('b')).len(), 1); // from elsewhere
+        assert_eq!(w.focus.as_deref(), Some("search"));
+        assert!(w.scrollbar_at(27, 4).is_some());
     }
 
     #[test]

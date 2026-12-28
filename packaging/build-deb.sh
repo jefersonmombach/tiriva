@@ -15,14 +15,14 @@ share=$root/usr/share
 doc=$share/doc/tiriva
 rm -rf "$root"
 
-for name in desktop files terminal status; do
+for name in desktop files terminal status finder; do
     install -D "target/release/tiriva-$name" "$root/usr/bin/tiriva-$name"
 done
 install -D packaging/session/tiriva-session "$root/usr/bin/tiriva-session"
 install -D -t "$share/tiriva" packaging/session/start packaging/session/lock
 install -D -m 644 -t "$share/tiriva" packaging/session/foot.ini
 install -D -m 644 -t "$share/tiriva/labwc" packaging/session/labwc/rc.xml
-install -D -m 644 -t "$share/tiriva/apps" apps/files.json apps/terminal.json apps/status.json
+install -D -m 644 -t "$share/tiriva/apps" apps/files.json apps/terminal.json apps/status.json apps/finder.json
 install -D -m 644 -t "$share/wayland-sessions" packaging/session/tiriva.desktop
 # The sample app does not save its tasks, so it only goes in as an example.
 install -D -m 644 -t "$doc/examples" apps/tasks.json apps/tasks.py

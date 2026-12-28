@@ -4,6 +4,11 @@
     "pt": "Arquivos",
     "es": "Archivos"
   },
+  "comment": "Browse your folders and drives",
+  "comments": {
+    "pt": "Navegue por suas pastas e unidades",
+    "es": "Explore sus carpetas y unidades"
+  },
   "icon": "▤",
   "exec": [
     "tiriva-files"

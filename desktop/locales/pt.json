@@ -7,6 +7,5 @@
   "{name} sent an invalid message: {error}": "{name} enviou uma mensagem inválida: {error}",
   "{name} stopped with an error. See {path}": "{name} fechou com erro. Veja {path}",
   "{name} sent content before opening its window": "{name} enviou conteúdo antes de abrir a janela",
-  "Screen too small": "Tela pequena demais",
-  "\"exec\" is empty": "\"exec\" está vazio"
+  "Screen too small": "Tela pequena demais"
 }
