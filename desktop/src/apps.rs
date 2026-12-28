@@ -1,7 +1,7 @@
 //! Finds installed apps and talks to their processes.
 
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -44,21 +44,31 @@ pub fn xdg(var: &str, fallback: &str) -> PathBuf {
     }
 }
 
-/// Reads `$TIRIVA_APPS` and `~/.local/share/tiriva/apps`.
-/// Also returns the problems it found.
+/// Where apps are looked for. When two have the same file name, the first wins,
+/// so a user can replace an app that came with the system.
+fn folders() -> Vec<PathBuf> {
+    let own = std::env::var_os("TIRIVA_APPS").map(PathBuf::from);
+    let user = xdg("XDG_DATA_HOME", ".local/share");
+    let system = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty());
+    let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let data = std::iter::once(user).chain(std::env::split_paths(&system));
+    own.into_iter().chain(data.map(|d| d.join("tiriva/apps"))).collect()
+}
+
+/// Reads the manifests of every app. Also returns the problems it found.
 pub fn discover() -> (Vec<Manifest>, Vec<String>) {
-    let mut dirs = vec![xdg("XDG_DATA_HOME", ".local/share").join("tiriva/apps")];
-    if let Some(d) = std::env::var_os("TIRIVA_APPS") {
-        dirs.insert(0, d.into());
-    }
     let (mut apps, mut errors) = (Vec::<Manifest>::new(), Vec::new());
-    for dir in dirs {
+    let mut seen = HashSet::new();
+    for dir in folders() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for path in rd.flatten().map(|e| e.path()) {
             if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let parsed = std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|s| serde_json::from_str::<Manifest>(&s).map_err(|e| e.to_string()));

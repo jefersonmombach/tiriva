@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Tiriva
+Comment=A lightweight text-mode desktop
+Comment[es]=Un escritorio ligero en modo texto
+Comment[pt]=Um desktop leve em modo texto
+Exec=/usr/bin/tiriva-session
+TryExec=/usr/bin/tiriva-session
+Type=Application
+DesktopNames=Tiriva;wlroots;

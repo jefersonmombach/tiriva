@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs inside the session, once the screen is ready.
+
+# Lets services such as file pickers know where to show up.
+dbus-update-activation-environment --systemd \
+    WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE
+
+# Lock after ten minutes away, and always before the computer sleeps.
+if command -v swayidle >/dev/null && command -v swaylock >/dev/null; then
+    lock="$TIRIVA_SHARE/lock"
+    swayidle -w timeout 600 "$lock" before-sleep "$lock" lock "$lock" &
+fi
+
+foot --config="$TIRIVA_SHARE/foot.ini" --app-id=tiriva --title=Tiriva --maximized tiriva-desktop
+
+# Quitting Tiriva ends the session and goes back to the login screen.
+labwc --exit

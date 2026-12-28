@@ -1,0 +1,46 @@
+#!/bin/sh
+# Starts Tiriva as a full session, from the login screen.
+#
+# labwc handles the screen, the mouse and the graphical programs. Tiriva fills
+# the screen, in a foot terminal, and stays below every other window.
+
+share=${TIRIVA_SHARE:-/usr/share/tiriva}
+state=${XDG_STATE_HOME:-$HOME/.local/state}/tiriva
+mkdir -p "$state"
+
+# Take the keyboard from the settings of GNOME, and otherwise from the system's.
+# list KEY: the quoted words of a setting such as ['a', 'b'], one per line.
+list() {
+    gsettings get org.gnome.desktop.input-sources "$1" 2>/dev/null | grep -o "'[^']*'" | tr -d "'"
+}
+# "br+nodeadkeys" is a layout and its variant; "xkb" only says which kind it is.
+sources=$(list sources | grep -A1 '^xkb$' | grep -v -e '^xkb$' -e '^--$')
+if [ -n "$sources" ]; then
+    XKB_DEFAULT_LAYOUT=$(echo "$sources" | sed 's/+.*//' | paste -sd,)
+    XKB_DEFAULT_VARIANT=$(echo "$sources" | sed 's/^[^+]*+\{0,1\}//' | paste -sd,)
+    XKB_DEFAULT_OPTIONS=$(list xkb-options | paste -sd,)
+elif [ -r /etc/default/keyboard ]; then
+    . /etc/default/keyboard
+    XKB_DEFAULT_MODEL=$XKBMODEL
+    XKB_DEFAULT_LAYOUT=$XKBLAYOUT
+    XKB_DEFAULT_VARIANT=$XKBVARIANT
+    XKB_DEFAULT_OPTIONS=$XKBOPTIONS
+    export XKB_DEFAULT_MODEL
+fi
+# More than one layout, and no key to switch: use the same one as GNOME.
+case $XKB_DEFAULT_LAYOUT in
+*,*)
+    case $XKB_DEFAULT_OPTIONS in
+    *grp:*) ;;
+    *) XKB_DEFAULT_OPTIONS=${XKB_DEFAULT_OPTIONS:+$XKB_DEFAULT_OPTIONS,}grp:win_space_toggle ;;
+    esac
+    ;;
+esac
+export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
+
+export TIRIVA_SHARE="$share"
+export XDG_CURRENT_DESKTOP=Tiriva:wlroots
+export XDG_SESSION_DESKTOP=tiriva
+export XDG_SESSION_TYPE=wayland
+
+exec labwc -C "$share/labwc" -s "$share/start" >"$state/session.log" 2>&1

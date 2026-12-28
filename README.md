@@ -27,6 +27,30 @@ Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
 In Files: Enter opens, Backspace goes up, F2 renames, F5 refreshes, Delete moves
 to the trash, Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste.
 
+## As a session, from the login screen
+
+On Ubuntu 24.04 and the systems based on it, such as Zorin OS 18:
+
+    packaging/build-deb.sh
+    sudo apt install ./target/tiriva_0.1.0_amd64.deb
+
+Then log out, click your name, and pick **Tiriva** in the gear menu before typing
+the password. Your usual desktop stays there, in the same menu.
+
+Tiriva becomes the background, and graphical programs open in windows over it: run
+them from the terminal, or open a file in Files. [labwc](https://labwc.github.io)
+handles the screen, and [foot](https://codeberg.org/dnkl/foot) is the terminal.
+
+| Action | How |
+|---|---|
+| Switch between Tiriva and graphical programs | Alt+Tab |
+| Lock the screen | Super+L; also after ten minutes, and before sleeping |
+| Log out | Menu, Quit |
+
+The keyboard layout comes from the settings of GNOME, or of the system. If something
+goes wrong, look at `~/.local/state/tiriva/session.log`. To uninstall, run
+`sudo apt remove tiriva`.
+
 ### Terminal
 
 Opens your shell. Inside it every key goes to the program (`htop` uses F10, the
@@ -92,6 +116,7 @@ Right-to-left scripts are not supported yet.
 | `files/` | file manager, built only with the kit |
 | `terminal/` | terminal in a window, built only with the kit |
 | `status/` | network, volume and battery, built only with the kit |
+| `packaging/` | the login screen session and the `.deb` package |
 | `apps/` | manifests and the Python sample |
 
 ## Write an app in Rust
@@ -182,7 +207,8 @@ apply when the widget appears or when its `key` changes.
 
 ## Install an app
 
-Put a `.json` file in `~/.local/share/tiriva/apps/`:
+Put a `.json` file in `~/.local/share/tiriva/apps/`, or in `/usr/share/tiriva/apps/`
+for every user:
 
 ```json
 { "name": "Counter", "names": { "pt": "Contador" }, "icon": "+", "exec": ["counter"] }
