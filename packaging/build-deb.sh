@@ -36,7 +36,7 @@ Architecture: $arch
 Maintainer: Jeferson Mombach de Sousa <14000381+jefersonmombach@users.noreply.github.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= ${libc#GLIBC_}), labwc, foot, dbus-bin
-Recommends: swaylock, swayidle, network-manager, wireplumber, pulseaudio-utils, brightnessctl, fonts-dejavu-core, xdg-utils
+Recommends: swaylock, swayidle, network-manager, wireplumber, pulseaudio-utils, brightnessctl, udisks2, fonts-dejavu-core, xdg-utils
 Section: x11
 Priority: optional
 Homepage: https://github.com/jefersonmombach/tiriva

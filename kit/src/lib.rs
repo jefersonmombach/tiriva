@@ -16,7 +16,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 
 /// Protocol version, given to apps in the `TIRIVA_PROTOCOL` variable.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// From the app to the desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,6 +32,9 @@ pub enum Command {
     },
     /// Replaces the whole content of the window.
     View { body: Vec<Widget> },
+    /// Opens a menu where the user last clicked. The choice comes back as
+    /// [`Event::Button`].
+    Menu { items: Vec<MenuItem> },
     /// Shows a brief notice in the corner of the screen.
     Notify { text: String },
     /// Sets the app's items on the taskbar, next to the clock.
@@ -50,10 +53,28 @@ pub enum Event {
     Resize { width: u16, height: u16 },
     /// Button pressed.
     Button { id: String },
-    /// List item selected.
-    Select { id: String, index: usize, key: String },
+    /// The selection of a list changed. `marked` has every selected item, which
+    /// may be none or several in a `multi` list.
+    Select {
+        id: String,
+        index: usize,
+        key: String,
+        #[serde(default)]
+        marked: Vec<usize>,
+    },
     /// List item opened (Enter or double click).
     Activate { id: String, index: usize, key: String },
+    /// Right click on a list. `index` is empty below the last item.
+    Context {
+        id: String,
+        #[serde(default)]
+        index: Option<usize>,
+        key: String,
+        #[serde(default)]
+        marked: Vec<usize>,
+    },
+    /// Click on a column title of a list.
+    Header { id: String, column: usize },
     /// Text of a field changed.
     Change { id: String, value: String },
     /// Enter inside a field.
@@ -101,9 +122,24 @@ pub enum Widget {
         selected: usize,
         #[serde(default)]
         key: String,
+        /// Column titles, which turn the list into a table. The first column
+        /// shows the text of each item, and the others its `cells`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        header: Vec<Header>,
+        /// Allows selecting several items.
+        #[serde(default, skip_serializing_if = "is_false")]
+        multi: bool,
+        /// A single click opens the item.
+        #[serde(default, skip_serializing_if = "is_false")]
+        click_opens: bool,
     },
+    /// Side by side columns, each with its own stack of widgets.
+    Row { columns: Vec<Column> },
     Buttons {
         items: Vec<Button>,
+        /// Whether the first button takes the focus when it appears.
+        #[serde(default, skip_serializing_if = "is_false")]
+        autofocus: bool,
     },
     Input {
         id: String,
@@ -114,6 +150,9 @@ pub enum Widget {
         /// Shows dots instead of the text, for passwords.
         #[serde(default)]
         secret: bool,
+        /// Whether the field takes the focus when it appears.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        autofocus: bool,
     },
     /// Free drawing: rows of colored spans. Shares the space with lists.
     Canvas {
@@ -158,6 +197,66 @@ pub struct Look {
 
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A column of a [`Widget::Row`]. Zero width shares the remaining space.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    #[serde(default)]
+    pub width: u16,
+    pub body: Vec<Widget>,
+}
+
+/// A column title of a list. Zero width takes up the remaining space. In a
+/// narrow window the last columns are left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Header {
+    pub title: String,
+    #[serde(default)]
+    pub width: u16,
+    /// Aligns the column to the right.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub right: bool,
+}
+
+/// An entry of a menu. Without an `id` it is a divider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MenuItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    /// The keys that do the same.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
+}
+
+impl MenuItem {
+    pub fn new(id: &str, label: &str, hint: &str) -> Self {
+        MenuItem {
+            id: id.into(),
+            label: label.into(),
+            hint: hint.into(),
+            disabled: false,
+        }
+    }
+    pub fn divider() -> Self {
+        MenuItem::default()
+    }
+    pub fn enabled(mut self, yes: bool) -> Self {
+        self.disabled = !yes;
+        self
+    }
 }
 
 /// In JSON: `4` (256-color palette) or `[255, 128, 0]`.
@@ -233,6 +332,8 @@ pub struct TrayItem {
 pub struct Button {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
 }
 
 /// A list item. In JSON it can be just a string.
@@ -241,7 +342,19 @@ pub struct Button {
 pub struct Item {
     pub text: String,
     /// Short text aligned to the right.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// The other columns, in a list with a `header`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<String>,
+    /// A character shown before the text, in this color.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// The title of a group of items. It cannot be selected.
+    #[serde(skip_serializing_if = "is_false")]
+    pub heading: bool,
 }
 
 #[derive(Deserialize)]
@@ -252,17 +365,36 @@ enum ItemRepr {
         text: String,
         #[serde(default)]
         detail: String,
+        #[serde(default)]
+        cells: Vec<String>,
+        #[serde(default)]
+        icon: String,
+        #[serde(default)]
+        color: Option<Color>,
+        #[serde(default)]
+        heading: bool,
     },
 }
 
 impl From<ItemRepr> for Item {
     fn from(r: ItemRepr) -> Self {
         match r {
-            ItemRepr::Plain(text) => Item {
+            ItemRepr::Plain(text) => text.into(),
+            ItemRepr::Full {
                 text,
-                detail: String::new(),
+                detail,
+                cells,
+                icon,
+                color,
+                heading,
+            } => Item {
+                text,
+                detail,
+                cells,
+                icon,
+                color,
+                heading,
             },
-            ItemRepr::Full { text, detail } => Item { text, detail },
         }
     }
 }
@@ -287,10 +419,7 @@ impl From<String> for Span {
 
 impl From<&str> for Item {
     fn from(s: &str) -> Self {
-        Item {
-            text: s.into(),
-            detail: String::new(),
-        }
+        s.to_string().into()
     }
 }
 
@@ -298,7 +427,7 @@ impl From<String> for Item {
     fn from(text: String) -> Self {
         Item {
             text,
-            detail: String::new(),
+            ..Item::default()
         }
     }
 }
@@ -321,6 +450,9 @@ pub fn list<T: Into<Item>>(id: &str, items: impl IntoIterator<Item = T>) -> Widg
         items,
         selected: 0,
         key: String::new(),
+        header: vec![],
+        multi: false,
+        click_opens: false,
     }
 }
 
@@ -330,6 +462,7 @@ pub fn input(id: &str, value: impl Into<String>) -> Widget {
         value: value.into(),
         key: String::new(),
         secret: false,
+        autofocus: true,
     }
 }
 
@@ -340,6 +473,7 @@ pub fn password(id: &str) -> Widget {
         value: String::new(),
         key: String::new(),
         secret: true,
+        autofocus: true,
     }
 }
 
@@ -356,8 +490,21 @@ pub fn buttons(items: &[(&str, &str)]) -> Widget {
     let items = items.iter().map(|(id, label)| Button {
         id: (*id).into(),
         label: (*label).into(),
+        disabled: false,
     });
-    Widget::Buttons { items: items.collect() }
+    Widget::Buttons {
+        items: items.collect(),
+        autofocus: false,
+    }
+}
+
+/// Side by side columns, given as `(width, widgets)`. Zero width shares the
+/// remaining space.
+pub fn row(columns: Vec<(u16, Vec<Widget>)>) -> Widget {
+    let columns = columns.into_iter().map(|(width, body)| Column { width, body });
+    Widget::Row {
+        columns: columns.collect(),
+    }
 }
 
 impl Widget {
@@ -365,6 +512,34 @@ impl Widget {
     pub fn selected(mut self, index: usize) -> Self {
         if let Widget::List { selected, .. } = &mut self {
             *selected = index;
+        }
+        self
+    }
+    /// Column titles, which turn a list into a table.
+    pub fn header(mut self, titles: Vec<Header>) -> Self {
+        if let Widget::List { header, .. } = &mut self {
+            *header = titles;
+        }
+        self
+    }
+    /// Buttons that take the focus when they appear, as in a question.
+    pub fn autofocus(mut self) -> Self {
+        if let Widget::Buttons { autofocus, .. } = &mut self {
+            *autofocus = true;
+        }
+        self
+    }
+    /// Allows selecting several items of a list.
+    pub fn multi(mut self) -> Self {
+        if let Widget::List { multi, .. } = &mut self {
+            *multi = true;
+        }
+        self
+    }
+    /// A single click opens an item of a list.
+    pub fn click_opens(mut self) -> Self {
+        if let Widget::List { click_opens, .. } = &mut self {
+            *click_opens = true;
         }
         self
     }
@@ -386,6 +561,10 @@ impl Handle {
     /// Delivers [`Event::Wake`] to the app. For threads running long tasks.
     pub fn wake(&self, text: impl Into<String>) {
         let _ = self.0.send(Event::Wake { text: text.into() });
+    }
+    /// Opens a menu where the user last clicked.
+    pub fn menu(&self, items: Vec<MenuItem>) {
+        send(&Command::Menu { items });
     }
     pub fn notify(&self, text: impl Into<String>) {
         send(&Command::Notify { text: text.into() });
@@ -517,11 +696,17 @@ mod tests {
             r#"{"type":"view","body":[{"w":"text","text":"hi"},
                 {"w":"list","id":"l","items":["a",{"text":"b","detail":"2"}]},
                 {"w":"buttons","items":[{"id":"x","label":"X"}]},{"w":"input","id":"i"},
-                {"w":"canvas","id":"c","rows":[["a",{"text":"b","fg":4,"bg":[1,2,3],"bold":true}]]}]}"#,
+                {"w":"canvas","id":"c","rows":[["a",{"text":"b","fg":4,"bg":[1,2,3],"bold":true}]]},
+                {"w":"row","columns":[{"width":9,"body":[]},{"body":[{"w":"input","id":"j"}]}]}]}"#,
         )
         .unwrap();
         let Command::View { body } = c else { panic!() };
-        assert_eq!(body.len(), 5);
+        assert_eq!(body.len(), 6);
+        let Widget::Row { columns } = &body[5] else { panic!() };
+        let Widget::Input { autofocus, .. } = &columns[1].body[0] else {
+            panic!()
+        };
+        assert!(columns[0].width == 9 && *autofocus);
         let Widget::Canvas { rows, .. } = &body[4] else {
             panic!()
         };
