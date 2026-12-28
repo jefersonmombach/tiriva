@@ -4,7 +4,6 @@
   "Invalid name": "Nome inválido",
   "\"{name}\" already exists": "\"{name}\" já existe",
   "{whole}.{tenths} {unit}": "{whole},{tenths} {unit}",
-  "(file truncated here)": "(arquivo cortado aqui)",
   "Items: {n}": "Itens: {n}",
   "Opening {name}": "Abrindo {name}",
   "No program to open this file": "Nenhum programa para abrir este arquivo",
@@ -100,5 +99,6 @@
   "Archive": "Compactado",
   "Code": "Código",
   "Program": "Programa",
-  "{ext} file": "Arquivo {ext}"
+  "{ext} file": "Arquivo {ext}",
+  "Notepad": "Bloco de notas"
 }

@@ -52,10 +52,6 @@ enum Mode {
         error: String,
     },
     Confirm(Danger),
-    Viewing {
-        title: String,
-        lines: Vec<String>,
-    },
     Properties {
         path: PathBuf,
         /// Files and bytes inside, once counted.
@@ -132,28 +128,19 @@ fn date(t: Option<SystemTime>) -> String {
     trf("{year}-{month}-{day} {time}", args)
 }
 
-/// The beginning of the file, if it is text.
-fn read_text(p: &Path) -> Option<Vec<String>> {
-    const MAX: u64 = 256 * 1024;
-    if !std::fs::metadata(p).ok()?.is_file() {
-        return None;
-    }
+/// Whether it looks like text, by how it begins.
+fn is_text(p: &Path) -> bool {
+    const ENOUGH: u64 = 8 * 1024;
     let mut raw = Vec::new();
-    std::fs::File::open(p).ok()?.take(MAX).read_to_end(&mut raw).ok()?;
-    let s = match std::str::from_utf8(&raw) {
-        Ok(s) => s,
-        // Only a character cut in half at the very end is acceptable.
-        Err(e) if e.error_len().is_none() => std::str::from_utf8(&raw[..e.valid_up_to()]).ok()?,
-        Err(_) => return None,
-    };
-    if s.contains('\0') {
-        return None;
-    }
-    let mut lines: Vec<String> = s.lines().map(|l| l.replace('\t', "    ")).collect();
-    if raw.len() as u64 == MAX {
-        lines.push(format!("… {}", tr("(file truncated here)")));
-    }
-    Some(lines)
+    // Opening a pipe would wait for someone to write on it.
+    let file = Some(p)
+        .filter(|p| p.is_file())
+        .and_then(|p| std::fs::File::open(p).ok());
+    let read = file.is_some_and(|f| f.take(ENOUGH).read_to_end(&mut raw).is_ok());
+    // In any encoding, text has no control codes but these.
+    read && raw
+        .iter()
+        .all(|b| *b >= b' ' || matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b))
 }
 
 /// `rwxr-x---`
@@ -393,11 +380,11 @@ impl Files {
         let path = e.path.clone();
         if e.dir {
             self.go(Location::Folder(path), None);
-        } else if let Some(lines) = read_text(&path) {
-            self.mode = Mode::Viewing {
-                title: e.name.clone(),
-                lines,
-            };
+        } else if let Some(file) = path.to_str().filter(|_| is_text(&path)) {
+            if let Some(h) = &self.handle {
+                let args = ["tiriva-notepad".into(), file.into()];
+                h.launch(tr("Notepad"), &args);
+            }
         } else {
             let null = Stdio::null;
             let run = Command::new("xdg-open")
@@ -988,10 +975,9 @@ impl Files {
 
 impl App for Files {
     fn title(&self) -> String {
-        let name = match (&self.mode, &self.here) {
-            (Mode::Viewing { title, .. }, _) => title.into(),
-            (_, Location::Folder(p)) => file_name(p),
-            (_, Location::Trash) => tr("Trash").into(),
+        let name = match &self.here {
+            Location::Folder(p) => file_name(p),
+            Location::Trash => tr("Trash").into(),
         };
         trf("{name} - Files", &[("name", &name)])
     }
@@ -1166,13 +1152,6 @@ impl App for Files {
             .key(self.side_generation.to_string())
             .click_opens();
         let main = match &self.mode {
-            Mode::Viewing { title, lines } => vec![
-                row(vec![
-                    (0, vec![styled(title, Style::Strong)]),
-                    (12, vec![buttons(&[("cancel", tr("Close"))])]),
-                ]),
-                list("text", lines.iter().map(String::as_str)),
-            ],
             Mode::Properties { path, inside } => self.properties_view(path, *inside),
             _ => vec![self.table()],
         };
@@ -1247,6 +1226,23 @@ mod tests {
             include_str!("ops.rs"),
         ];
         assert_eq!(tiriva_kit::i18n::audit(&sources, LOCALES), Vec::<String>::new());
+    }
+
+    #[test]
+    fn telling_text_from_the_rest() {
+        let file = std::env::temp_dir().join(format!("tiriva-files-text-{}", std::process::id()));
+        for (bytes, want) in [
+            (&b""[..], true),
+            ("a\u{e7}\u{e3}o\r\n".as_bytes(), true),
+            (b"a\xe7\xe3o\n", true),
+            (b"\x89PNG\r\n\x1a\n\0", false),
+            (b"%PDF-1.4\n\x01\x02", false),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(is_text(&file), want, "{bytes:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(!is_text(&file) && !is_text(&std::env::temp_dir()));
     }
 
     #[test]

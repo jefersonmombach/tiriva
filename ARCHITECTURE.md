@@ -47,6 +47,8 @@ Everything else follows from this decision:
 | `terminal/` | `tiriva-terminal` | Terminal in a window |
 | `status/` | `tiriva-status` | Network, volume and battery on the taskbar |
 | `finder/` | `tiriva-finder` | Application finder and, with `--menu`, the main menu |
+| `notepad/` | `tiriva-notepad` | Text editor |
+| `calculator/` | `tiriva-calculator` | Calculator |
 | `apps/` | – | Manifests, and a sample app in Python |
 
 **The dependency rule:** everyone may depend on `kit`, and on nothing else in this
@@ -99,7 +101,13 @@ events with an older one are ignored. This matters: without it, a click could de
 the wrong file.
 
 **Closing is a request.** The first click on `[x]` sends `close`, and the app may hold
-on, to finish a copy for example. The second kills the process.
+on, to finish a copy for example. The second kills the process. An app that needs to ask
+something, as the notepad does with unsaved text, answers `stay_open`, and the next click
+is a first one again.
+
+**One clipboard.** The desktop keeps what apps copy, and pastes it with Ctrl+V in any field
+or editor. It also offers the text to the outer terminal (OSC 52), encoded so that it can
+never pass for a control code.
 
 ### Changing the protocol
 
@@ -236,8 +244,8 @@ Otherwise read small files every few seconds, and do the rest only if they chang
 
 - An app runs with the permissions of the user, like any program. Tiriva isolates
   failures, not intentions: it is not a sandbox.
-- Files are never overwritten. A copy goes to a temporary name, and gets the final one
-  only when it is complete.
+- Files are never overwritten without asking. What is written goes to a temporary name,
+  and gets the final one only when it is complete.
 - What can be undone asks once, and Enter confirms. What cannot be undone has Cancel
   in focus.
 - Passwords go to other programs through stdin, never as arguments, which every user

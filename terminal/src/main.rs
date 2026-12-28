@@ -12,7 +12,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tiriva_kit::i18n::{tr, trf};
-use tiriva_kit::{io_error, styled, App, Color, Event, Handle, Look, MouseAction, Span, Style, Widget};
+use tiriva_kit::{canvas, io_error, styled, App, Color, Event, Handle, Look, MouseAction, Span, Style, Widget};
 
 const LOCALES: &[(&str, &str)] = &[
     ("es", include_str!("../locales/es.json")),
@@ -316,12 +316,7 @@ impl App for Terminal {
         let rows = (0..height.get()).map(|y| row(s, y)).collect();
         let (y, x) = s.cursor_position();
         let cursor = (!s.hide_cursor() && s.scrollback() == 0).then_some((x.min(width.get() - 1), y));
-        vec![Widget::Canvas {
-            id: "screen".into(),
-            rows,
-            cursor,
-            grab: true,
-        }]
+        vec![canvas("screen", rows).cursor(cursor).grab()]
     }
 }
 

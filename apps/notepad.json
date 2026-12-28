@@ -1,0 +1,16 @@
+{
+  "name": "Notepad",
+  "names": {
+    "pt": "Bloco de notas",
+    "es": "Bloc de notas"
+  },
+  "comment": "Write and edit text files",
+  "comments": {
+    "pt": "Escreva e edite arquivos de texto",
+    "es": "Escriba y edite archivos de texto"
+  },
+  "icon": "≡",
+  "exec": [
+    "tiriva-notepad"
+  ]
+}

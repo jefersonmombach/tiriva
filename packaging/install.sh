@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 built=${2:-target/release}
 share=$root/usr/share
 
-for name in desktop files terminal status finder; do
+for name in desktop files terminal status finder notepad calculator; do
     install -D "$built/tiriva-$name" "$root/usr/bin/tiriva-$name"
 done
 install -D packaging/session/tiriva-session "$root/usr/bin/tiriva-session"
