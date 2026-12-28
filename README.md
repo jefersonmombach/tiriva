@@ -11,9 +11,12 @@ taskbar, all inside a terminal. Tiriva is a small Brazilian parakeet.
 
 Needs Rust 1.88 or newer and, for the sample app, Python 3.
 
+    git clone https://github.com/jefersonmombach/tiriva
+    cd tiriva
     ./run.sh
 
-Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
+This only tries it, in a terminal with mouse support (foot, Alacritty, Kitty, GNOME
+Terminal...). To have Tiriva on the login screen, see [Install](#install).
 
 | Action | How |
 |---|---|
@@ -143,23 +146,43 @@ one to open its panel, and again to close it.
 | NetworkManager (`nmcli`) | choosing a Wi-Fi network; without it, only the state shows |
 | `pactl` (PipeWire or PulseAudio), or `wpctl` | volume; with `pactl`, changes show at once |
 
-## As a session, from the login screen
+## Install
 
-On Arch Linux and the systems based on it, as your user and without `sudo`:
+Installs Tiriva as a session, next to the desktops you already have on the login screen.
+Run the commands as your user: they ask for the password when they need it.
 
+### Arch Linux
+
+    sudo pacman -S --needed base-devel git xorg-xwayland
+    git clone https://github.com/jefersonmombach/tiriva
+    cd tiriva
     packaging/build-arch.sh -i
 
-It builds the package with `makepkg`, asks before installing what is missing, and leaves
-the package in `target/`. These are optional, and worth having on a laptop:
+The script builds a package with `makepkg`, asks before installing what is missing, and
+leaves the package in `target/`. These are optional, and worth having on a laptop:
 
-    sudo pacman -S --needed xorg-xwayland networkmanager libpulse wireplumber brightnessctl udisks2
+    sudo pacman -S --needed networkmanager libpulse wireplumber brightnessctl udisks2
 
-On Ubuntu 24.04 and the systems based on it, such as Zorin OS 18:
+### Ubuntu 24.04 and Zorin OS 18
 
+    sudo add-apt-repository universe
+    sudo apt update
+    sudo apt install git build-essential rustup
+    rustup default stable
+    git clone https://github.com/jefersonmombach/tiriva
+    cd tiriva
     packaging/build-deb.sh
     sudo apt install ./target/tiriva_*_amd64.deb
 
-Then log out and pick **Tiriva** in the menu of sessions of the login screen, before typing
+### Update and uninstall
+
+To update, run `git pull` in the folder and then the last commands again: the script on
+Arch, and the script and `apt install` on Ubuntu. To uninstall, run
+`sudo pacman -R tiriva` or `sudo apt remove tiriva`.
+
+### The session
+
+Log out and pick **Tiriva** in the menu of sessions of the login screen, before typing
 the password. Your usual desktop stays there, in the same menu.
 
 Nothing of the other desktop is started. The session is Wayland, so it does not use the X
@@ -177,8 +200,7 @@ handles the screen, and [foot](https://codeberg.org/dnkl/foot) is the terminal.
 | Log out | Menu, Quit |
 
 The keyboard layout comes from the settings of GNOME, of Xfce, or of the system. If something
-goes wrong, look at `~/.local/state/tiriva/session.log`. To uninstall, run
-`sudo pacman -R tiriva` or `sudo apt remove tiriva`.
+goes wrong, look at `~/.local/state/tiriva/session.log`.
 
 ## Languages
 
