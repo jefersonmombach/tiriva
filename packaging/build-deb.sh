@@ -11,22 +11,10 @@ arch=$(dpkg --print-architecture)
 # Programs only run on a libc as new as the newest function they use.
 libc=$(objdump -T target/release/tiriva-desktop | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
 root=target/deb
-share=$root/usr/share
-doc=$share/doc/tiriva
 rm -rf "$root"
 
-for name in desktop files terminal status finder; do
-    install -D "target/release/tiriva-$name" "$root/usr/bin/tiriva-$name"
-done
-install -D packaging/session/tiriva-session "$root/usr/bin/tiriva-session"
-install -D -t "$share/tiriva" packaging/session/start packaging/session/lock
-install -D -m 644 -t "$share/tiriva" packaging/session/foot.ini
-install -D -m 644 -t "$share/tiriva/labwc" packaging/session/labwc/rc.xml
-install -D -m 644 -t "$share/tiriva/apps" apps/files.json apps/terminal.json apps/status.json apps/finder.json
-install -D -m 644 -t "$share/wayland-sessions" packaging/session/tiriva.desktop
-# The sample app does not save its tasks, so it only goes in as an example.
-install -D -m 644 -t "$doc/examples" apps/tasks.json apps/tasks.py
-install -D -m 644 -t "$doc" README.md packaging/copyright
+packaging/install.sh "$PWD/$root"
+install -D -m 644 -t "$root/usr/share/doc/tiriva" packaging/copyright
 
 mkdir "$root/DEBIAN"
 cat >"$root/DEBIAN/control" <<CONTROL

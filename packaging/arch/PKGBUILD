@@ -1,0 +1,55 @@
+# Maintainer: Jeferson Mombach de Sousa <14000381+jefersonmombach@users.noreply.github.com>
+#
+# Packages the sources around this file, with whatever changes they have. Use
+# packaging/build-arch.sh, or run makepkg here.
+
+_root=$(realpath "${BASH_SOURCE[0]%/*}/../..")
+
+pkgname=tiriva
+# The commits since the beginning make every new build an update for pacman.
+pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$_root/Cargo.toml" | head -1)$(
+    git -C "$_root" rev-parse --short HEAD >/dev/null 2>&1 &&
+        printf '.r%s.g%s' "$(git -C "$_root" rev-list --count HEAD)" "$(git -C "$_root" rev-parse --short=7 HEAD)"
+)
+pkgrel=1
+pkgdesc='Lightweight text-mode desktop, with a session for the login screen'
+arch=(x86_64 aarch64)
+url='https://github.com/jefersonmombach/tiriva'
+license=('MIT OR Apache-2.0')
+depends=(glibc gcc-libs dbus labwc foot swaylock swayidle ttf-dejavu)
+makedepends=(cargo git)
+optdepends=(
+    'xorg-xwayland: programs that only work with X11'
+    'networkmanager: network indicator'
+    'libpulse: volume indicator'
+    'wireplumber: volume keys of the keyboard'
+    'brightnessctl: brightness keys of the keyboard'
+    'udisks2: open and eject drives in the file manager'
+    'xdg-utils: open files with other programs'
+    'python: the sample app'
+)
+# The release profile already optimizes and strips.
+options=(!lto !debug)
+
+prepare() {
+    cd "$_root"
+    export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+    cd "$_root"
+    export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} CARGO_TARGET_DIR="$_root/target/arch/cargo"
+    cargo build --release --frozen
+}
+
+check() {
+    cd "$_root"
+    export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} CARGO_TARGET_DIR="$_root/target/arch/cargo"
+    cargo test --workspace --frozen
+}
+
+package() {
+    "$_root/packaging/install.sh" "$pkgdir" "$_root/target/arch/cargo/release"
+    install -D -m 644 -t "$pkgdir/usr/share/licenses/$pkgname" "$_root/LICENSE-MIT" "$_root/LICENSE-APACHE"
+}

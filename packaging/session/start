@@ -11,7 +11,17 @@ if command -v swayidle >/dev/null && command -v swaylock >/dev/null; then
     swayidle -w timeout 600 "$lock" before-sleep "$lock" lock "$lock" &
 fi
 
-foot --config="$TIRIVA_SHARE/foot.ini" --app-id=tiriva --title=Tiriva --maximized tiriva-desktop
+# foot refuses to start with a setting it does not know, and they change between
+# versions. Use the first set it accepts, and none of them rather than no session.
+config=$TIRIVA_SHARE/foot.ini
+set -- --config=/dev/null
+for colors in colors-dark colors; do
+    if foot --check-config --config="$config" --override="$colors.background=146268"; then
+        set -- --config="$config" --override="$colors.background=146268"
+        break
+    fi
+done
+foot "$@" --app-id=tiriva --title=Tiriva --maximized tiriva-desktop
 
 # Quitting Tiriva ends the session and goes back to the login screen.
 labwc --exit

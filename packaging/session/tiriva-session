@@ -8,24 +8,55 @@ share=${TIRIVA_SHARE:-/usr/share/tiriva}
 state=${XDG_STATE_HOME:-$HOME/.local/state}/tiriva
 mkdir -p "$state"
 
-# Take the keyboard from the settings of GNOME, and otherwise from the system's.
+# The keyboard, from the first of these that says something: the environment, the
+# settings of GNOME, those of Xfce, and those of the system.
+
 # list KEY: the quoted words of a setting such as ['a', 'b'], one per line.
 list() {
     gsettings get org.gnome.desktop.input-sources "$1" 2>/dev/null | grep -o "'[^']*'" | tr -d "'"
 }
+# xfce NAME: a setting of the keyboard of Xfce.
+xfce() {
+    sed -n "s/.*name=\"$1\".* value=\"\([^\"]*\)\".*/\1/p" \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/xfce4/xfconf/xfce-perchannel-xml/keyboard-layout.xml" 2>/dev/null
+}
+# system NAME: a line of localectl, or nothing when it is not set.
+system() {
+    localectl status 2>/dev/null | sed -n "s/^ *$1: *//p" | grep -v -e '^n/a$' -e '^(unset)$'
+}
+
 # "br+nodeadkeys" is a layout and its variant; "xkb" only says which kind it is.
 sources=$(list sources | grep -A1 '^xkb$' | grep -v -e '^xkb$' -e '^--$')
-if [ -n "$sources" ]; then
+if [ -n "$XKB_DEFAULT_LAYOUT" ]; then
+    :
+elif [ -n "$sources" ]; then
     XKB_DEFAULT_LAYOUT=$(echo "$sources" | sed 's/+.*//' | paste -sd,)
     XKB_DEFAULT_VARIANT=$(echo "$sources" | sed 's/^[^+]*+\{0,1\}//' | paste -sd,)
     XKB_DEFAULT_OPTIONS=$(list xkb-options | paste -sd,)
+elif [ "$(xfce XkbDisable)" = false ] && [ -n "$(xfce XkbLayout)" ]; then
+    XKB_DEFAULT_MODEL=$(xfce XkbModel)
+    XKB_DEFAULT_LAYOUT=$(xfce XkbLayout)
+    XKB_DEFAULT_VARIANT=$(xfce XkbVariant)
+    XKB_DEFAULT_OPTIONS=$( (xfce Group; xfce Compose) | grep . | paste -sd,)
 elif [ -r /etc/default/keyboard ]; then
     . /etc/default/keyboard
     XKB_DEFAULT_MODEL=$XKBMODEL
     XKB_DEFAULT_LAYOUT=$XKBLAYOUT
     XKB_DEFAULT_VARIANT=$XKBVARIANT
     XKB_DEFAULT_OPTIONS=$XKBOPTIONS
-    export XKB_DEFAULT_MODEL
+elif [ -n "$(system 'X11 Layout')" ]; then
+    XKB_DEFAULT_MODEL=$(system 'X11 Model')
+    XKB_DEFAULT_LAYOUT=$(system 'X11 Layout')
+    XKB_DEFAULT_VARIANT=$(system 'X11 Variant')
+    XKB_DEFAULT_OPTIONS=$(system 'X11 Options')
+else
+    # Only the text console was set, as the guide of Arch does. systemd has a
+    # table with the name each of its keyboards has everywhere else.
+    set -- $(awk -v name="$(system 'VC Keymap')" '$1 == name { print $2, $3, $4; exit }' \
+        /usr/share/systemd/kbd-model-map 2>/dev/null)
+    XKB_DEFAULT_LAYOUT=$1
+    XKB_DEFAULT_MODEL=$2
+    XKB_DEFAULT_VARIANT=${3#-}
 fi
 # More than one layout, and no key to switch: use the same one as GNOME.
 case $XKB_DEFAULT_LAYOUT in
@@ -36,7 +67,11 @@ case $XKB_DEFAULT_LAYOUT in
     esac
     ;;
 esac
-export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
+# Empty is not the same as unset: it would replace the default by nothing.
+[ -z "$XKB_DEFAULT_MODEL" ] || export XKB_DEFAULT_MODEL
+[ -z "$XKB_DEFAULT_LAYOUT" ] || export XKB_DEFAULT_LAYOUT
+[ -z "$XKB_DEFAULT_VARIANT" ] || export XKB_DEFAULT_VARIANT
+[ -z "$XKB_DEFAULT_OPTIONS" ] || export XKB_DEFAULT_OPTIONS
 
 export TIRIVA_SHARE="$share"
 export XDG_CURRENT_DESKTOP=Tiriva:wlroots

@@ -83,13 +83,26 @@ Most terminals keep Shift + click for themselves, to select text.
 
 ## As a session, from the login screen
 
+On Arch Linux and the systems based on it, as your user and without `sudo`:
+
+    packaging/build-arch.sh -i
+
+It builds the package with `makepkg`, asks before installing what is missing, and leaves
+the package in `target/`. These are optional, and worth having on a laptop:
+
+    sudo pacman -S --needed xorg-xwayland networkmanager libpulse wireplumber brightnessctl udisks2
+
 On Ubuntu 24.04 and the systems based on it, such as Zorin OS 18:
 
     packaging/build-deb.sh
     sudo apt install ./target/tiriva_*_amd64.deb
 
-Then log out, click your name, and pick **Tiriva** in the gear menu before typing
+Then log out and pick **Tiriva** in the menu of sessions of the login screen, before typing
 the password. Your usual desktop stays there, in the same menu.
+
+Nothing of the other desktop is started. The session is Wayland, so it does not use the X
+server either: LightDM shuts down the one of its login screen when the session begins.
+Programs that only know X11 open through Xwayland.
 
 Tiriva becomes the background, and graphical programs open in windows over it: find
 them with Alt+F2, or open a file in Files. [labwc](https://labwc.github.io)
@@ -101,9 +114,9 @@ handles the screen, and [foot](https://codeberg.org/dnkl/foot) is the terminal.
 | Lock the screen | Super+L; also after ten minutes, and before sleeping |
 | Log out | Menu, Quit |
 
-The keyboard layout comes from the settings of GNOME, or of the system. If something
+The keyboard layout comes from the settings of GNOME, of Xfce, or of the system. If something
 goes wrong, look at `~/.local/state/tiriva/session.log`. To uninstall, run
-`sudo apt remove tiriva`.
+`sudo pacman -R tiriva` or `sudo apt remove tiriva`.
 
 ### Terminal
 
