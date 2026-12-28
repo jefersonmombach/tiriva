@@ -23,6 +23,7 @@ Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
 | Menu, next window | F10 or F12, F6 |
 | Find a program | Alt+F2 |
 | Next control in the window | Tab |
+| Copy, paste between apps | Ctrl+C, Ctrl+V |
 | Close window, quit | Ctrl+W, Ctrl+Q |
 
 ### Menu
@@ -81,6 +82,37 @@ Mounting and ejecting need `udisks2`, which most systems already have.
 
 Most terminals keep Shift + click for themselves, to select text.
 
+Text files open in the notepad, and the others in the program your system uses for them.
+
+### Notepad
+
+A plain text editor. Long lines wrap, and the file is saved the way it was: line ends of
+Windows and old encodings are kept.
+
+![Notepad and calculator](screenshot-notepad.png)
+
+| Action | How |
+|---|---|
+| New, open, save | Ctrl+N, Ctrl+O, Ctrl+S |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Select | drag, double click a word, Shift + arrows, Ctrl+A |
+| Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V |
+| Find, next, previous | Ctrl+F, F3, Shift+F3 |
+| Everything else | right click, or Shift+F10 |
+
+It asks before leaving changes behind, before replacing another file, and when another
+program changed the file you are saving.
+
+What you copy goes to the other apps and, if your terminal allows it, to the other
+programs too (foot, Alacritty and Kitty do). To bring text from them, use the paste of
+the terminal, usually Ctrl+Shift+V.
+
+### Calculator
+
+Click the keys or type: `+ - * / ^ % ( )`, and `r` for the square root. The result shows
+while you type, and Enter keeps it. `200+10%` is 220. Esc clears, Ctrl+C copies the
+result, and Ctrl+V takes numbers with a comma or a point.
+
 ### Terminal
 
 Opens your shell. Inside it every key goes to the program (`htop` uses F10, the
@@ -123,7 +155,7 @@ English, Portuguese and Spanish. Tiriva follows the system language (`LC_ALL`,
 
 **Adding a language** needs no compiler. Copy `desktop/locales/es.json`, translate
 the values, and save it as `~/.local/share/tiriva/locales/desktop/fr.json`. Do the
-same for `files`, `terminal`, `status` and `finder`. Untranslated texts show up in English. To ship a
+same for `files`, `terminal`, `status`, `finder`, `notepad` and `calculator`. Untranslated texts show up in English. To ship a
 language with the project, put the file in each `locales/` folder and list it in the
 `LOCALES` constant; `cargo test` reports any missing or leftover text.
 
@@ -147,6 +179,8 @@ Right-to-left scripts are not supported yet.
 | `terminal/` | terminal in a window, built only with the kit |
 | `status/` | network, volume and battery, built only with the kit |
 | `finder/` | main menu and application finder, built only with the kit |
+| `notepad/` | text editor, built only with the kit |
+| `calculator/` | calculator, built only with the kit |
 | `apps/` | manifests and the Python sample |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) goes into the details.
@@ -201,6 +235,9 @@ The app sends:
 {"type":"notify","text":"Done"}
 {"type":"launch","name":"Files","exec":["tiriva-files","/tmp"]}
 {"type":"tray","items":[{"id":"mail","text":"Mail 3","style":"normal"}]}
+{"type":"copy","text":"for the clipboard"}
+{"type":"paste"}
+{"type":"stay_open"}
 {"type":"close_window"}
 {"type":"quit"}
 {"type":"exit"}
@@ -213,7 +250,7 @@ The app sends:
 | `buttons` | `items`: `[{"id","label","disabled"}]`, `autofocus` |
 | `input` | `id`, `value`, `key`, `secret` (for passwords), `autofocus`, `list` |
 | `row` | `columns`: `[{"width","body"}]`, side by side; without `width` they share the rest |
-| `canvas` | `id`, `rows`, `cursor`: `[column, row]`, `grab` |
+| `canvas` | `id`, `rows`, `cursor`: `[column, row]`, `grab`, `tab`, `paper` |
 
 The `items` of a list are texts, or objects with `text` and any of `detail` (on the
 right), `note` (a second line), `icon`, `color` and `heading` (the title of a group). With a `header`,
@@ -236,10 +273,17 @@ spans: a plain text, or an object with color and style.
 ```
 
 `fg` and `bg` take a number (0 to 255) or `[r,g,b]`; there are also `bold`, `dim`,
-`italic`, `underline` and `reverse`. With `"grab":true` it gets every key. The app
+`italic`, `underline` and `reverse`. With `"grab":true` it gets every key. For an
+editor, `"tab":true` gets just the Tab key, and `"paper":true` has the colors of a field. The app
 receives `canvas_size` (`id`, `width`, `height`), `mouse` (`id`, `action`: `down`,
 `up`, `drag`, `wheel_up`, `wheel_down`, `button`, `x`, `y`) and `paste` (`id`,
 `text`).
+
+`copy` puts text on the clipboard, and `paste` asks for it. It arrives as a `paste` event,
+the same one of Ctrl+V.
+
+Closing sends `close`, and closing again ends the app by force. An app that has something
+to ask first answers with `stay_open`, so that the next `close` starts over.
 
 `tray` puts items on the taskbar, next to the clock. The app receives `tray` (`id`,
 `action`: `down`, `wheel_up`, `wheel_down`) when they are used. Such an app may
@@ -278,7 +322,7 @@ the same permissions as your user: only install the ones you trust.
 
 ## Still missing
 
-Text editor, Bluetooth, screen brightness, choosing the sound output and system
+Bluetooth, screen brightness, choosing the sound output and system
 notifications. In the terminal, making the window narrower cuts old lines instead
 of wrapping them again.
 

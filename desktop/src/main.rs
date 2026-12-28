@@ -13,6 +13,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::layout::Rect;
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 use theme::Theme;
@@ -23,6 +24,8 @@ use unicode_width::UnicodeWidthStr;
 use window::{fill, key_name, put, Part, Window, MIN_H, MIN_W};
 
 const TOAST: Duration = Duration::from_secs(5);
+/// Closing again before this is a double click, not a second request.
+const INSIST: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const APPS_DIR: &str = "~/.local/share/tiriva/apps";
 const LOG_PATH: &str = "~/.local/state/tiriva/tiriva.log";
@@ -30,7 +33,7 @@ const LOCALES: &[(&str, &str)] = &[
     ("es", include_str!("../locales/es.json")),
     ("pt", include_str!("../locales/pt.json")),
 ];
-const ICON_W: u16 = 14;
+const ICON_W: u16 = 16;
 
 pub enum Msg {
     Term(term::Event),
@@ -165,6 +168,10 @@ struct Desktop {
     toasts: Vec<(Instant, String)>,
     quit_armed: Option<Instant>,
     quit: bool,
+    /// The last text copied by an app.
+    clipboard: String,
+    /// It still has to be offered to the outer terminal.
+    copied: bool,
 }
 
 fn menu_button_width() -> u16 {
@@ -201,6 +208,8 @@ impl Desktop {
             toasts: vec![],
             quit_armed: None,
             quit: false,
+            clipboard: String::new(),
+            copied: false,
         };
         for e in errors {
             d.toast(e);
@@ -285,7 +294,7 @@ impl Desktop {
     /// Hides the menu right away and lets its app end by itself.
     fn dismiss(&mut self, i: usize) {
         let w = &mut self.windows[i];
-        (w.minimized, w.closing) = (true, true);
+        (w.minimized, w.closing) = (true, Some(Instant::now()));
         let id = w.id;
         self.popup.take_if(|p| p.window == id);
         self.send(id, [Event::Close]);
@@ -310,12 +319,15 @@ impl Desktop {
     fn close(&mut self, i: usize) {
         let w = &mut self.windows[i];
         let id = w.id;
-        if w.closing {
+        if let Some(asked) = w.closing {
+            if asked.elapsed() < INSIST {
+                return;
+            }
             if let Some(app) = self.procs.get_mut(&id) {
                 app.proc.kill(); // the reader thread reports it as Gone
             }
         } else {
-            w.closing = true;
+            w.closing = Some(Instant::now());
             self.send(id, [Event::Close]);
         }
     }
@@ -371,8 +383,7 @@ impl Desktop {
             Msg::Term(term::Event::Mouse(m)) => self.mouse(m),
             Msg::Term(term::Event::Paste(s)) => {
                 if let Some(i) = self.active() {
-                    let evs = self.windows[i].paste(&s);
-                    self.send(self.windows[i].id, evs);
+                    self.paste(i, &s);
                 }
             }
             Msg::Term(_) => {}
@@ -389,7 +400,7 @@ impl Desktop {
                 let window = self.index(id).map(|i| self.windows.remove(i));
                 self.popup.take_if(|p| p.window == id);
                 if let Some(Running { name, proc, seen, .. }) = self.procs.remove(&id) {
-                    let closing = window.as_ref().is_some_and(|w| w.closing);
+                    let closing = window.as_ref().is_some_and(|w| w.closing.is_some());
                     if (proc.finish() || !seen) && !closing {
                         self.toast(trf(
                             "{name} stopped with an error. See {path}",
@@ -410,6 +421,14 @@ impl Desktop {
         let docked = !app.tray.is_empty();
         match (cmd, index) {
             (FromApp::Tray { items }, _) => app.tray = items,
+            (FromApp::Copy { text }, _) => (self.clipboard, self.copied) = (text, true),
+            (FromApp::Paste, Some(i)) => self.paste_clipboard(i),
+            (FromApp::Paste, None) => {}
+            (FromApp::StayOpen, i) => {
+                if let Some(i) = i {
+                    self.windows[i].closing = None;
+                }
+            }
             (FromApp::CloseWindow, Some(i)) => {
                 self.windows.remove(i);
             }
@@ -486,11 +505,25 @@ impl Desktop {
             (FromApp::Quit, i) => {
                 // The process ends by itself right after; Gone cleans up.
                 if let Some(i) = i {
-                    self.windows[i].closing = true;
+                    self.windows[i].closing = Some(Instant::now());
                     self.windows[i].minimized = true;
                 }
             }
         }
+    }
+
+    fn paste(&mut self, i: usize, text: &str) {
+        let evs = self.windows[i].paste(text);
+        self.send(self.windows[i].id, evs);
+    }
+
+    fn paste_clipboard(&mut self, i: usize) {
+        if self.clipboard.is_empty() {
+            self.toast(tr("Nothing copied here yet. For text from other programs, paste with the terminal.").into());
+        }
+        let text = std::mem::take(&mut self.clipboard);
+        self.paste(i, &text);
+        self.clipboard = text;
     }
 
     fn popup_pick(&mut self, i: usize) {
@@ -555,7 +588,10 @@ impl Desktop {
             return;
         };
         self.anchor = self.windows[i].focus_point();
-        if self.windows[i].grabs() || !self.shortcut(k) {
+        let paste = key_name(k).is_some_and(|k| k == "Ctrl+v");
+        if paste && self.windows[i].takes_text() {
+            self.paste_clipboard(i);
+        } else if self.windows[i].grabs() || !self.shortcut(k) {
             let evs = self.windows[i].key(k);
             self.send(self.windows[i].id, evs);
         }
@@ -1053,6 +1089,30 @@ fn configured_language() -> Option<String> {
     }
 }
 
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            let digit = DIGITS[(n >> (18 - 6 * i)) as usize & 63] as char;
+            out.push(if i > c.len() { '=' } else { digit });
+        }
+    }
+    out
+}
+
+/// Asks the outer terminal to put text on the clipboard of the system (OSC 52).
+/// Those that do not know how to just ignore it.
+fn offer(text: &str) {
+    const MAX: usize = 1 << 20;
+    if text.len() <= MAX {
+        let mut out = std::io::stdout().lock();
+        let _ = write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()));
+        let _ = out.flush();
+    }
+}
+
 fn restore_terminal() {
     let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
@@ -1120,6 +1180,9 @@ fn main() -> std::io::Result<()> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        if std::mem::take(&mut desk.copied) {
+            offer(&desk.clipboard);
+        }
         desk.toasts.retain(|(t, _)| t.elapsed() < TOAST);
     }
     restore_terminal();
@@ -1132,6 +1195,19 @@ fn main() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn base64_with_every_ending() {
+        for (text, want) in [
+            ("", ""),
+            ("a", "YQ=="),
+            ("ab", "YWI="),
+            ("abc", "YWJj"),
+            ("ção", "w6fDo28="),
+        ] {
+            assert_eq!(super::base64(text.as_bytes()), want);
+        }
+    }
+
     #[test]
     fn translations_are_complete() {
         let sources = [

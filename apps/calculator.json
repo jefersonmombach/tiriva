@@ -1,0 +1,16 @@
+{
+  "name": "Calculator",
+  "names": {
+    "pt": "Calculadora",
+    "es": "Calculadora"
+  },
+  "comment": "Do sums and percentages",
+  "comments": {
+    "pt": "Faça contas e porcentagens",
+    "es": "Haga cuentas y porcentajes"
+  },
+  "icon": "±",
+  "exec": [
+    "tiriva-calculator"
+  ]
+}

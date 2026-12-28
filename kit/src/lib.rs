@@ -18,7 +18,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 
 /// Protocol version, given to apps in the `TIRIVA_PROTOCOL` variable.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// From the app to the desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +45,14 @@ pub enum Command {
     Notify { text: String },
     /// Sets the app's items on the taskbar, next to the clock.
     Tray { items: Vec<TrayItem> },
+    /// Puts text on the clipboard, for the other apps and, if the terminal
+    /// allows it, for the other programs.
+    Copy { text: String },
+    /// Asks for what is on the clipboard. It arrives as if the user pasted it.
+    Paste,
+    /// Answers [`Event::Close`]: the app is asking the user something first. The
+    /// next request to close is not forced, it starts over.
+    StayOpen,
     /// Closes the window. The app goes on, to live on the taskbar.
     CloseWindow,
     /// Closes the window and ends the app.
@@ -186,6 +194,12 @@ pub enum Widget {
         /// shortcuts of the apps escape.
         #[serde(default)]
         grab: bool,
+        /// Gets the Tab key, as a text editor needs. The other keys work as usual.
+        #[serde(default, skip_serializing_if = "is_false")]
+        tab: bool,
+        /// Has the colors of a text field.
+        #[serde(default, skip_serializing_if = "is_false")]
+        paper: bool,
     },
 }
 
@@ -518,6 +532,8 @@ pub fn canvas(id: &str, rows: Vec<Vec<Span>>) -> Widget {
         rows,
         cursor: None,
         grab: false,
+        tab: false,
+        paper: false,
     }
 }
 
@@ -571,6 +587,27 @@ impl Widget {
         }
         self
     }
+    /// Column and row of the text cursor of a canvas.
+    pub fn cursor(mut self, at: Option<(u16, u16)>) -> Self {
+        if let Widget::Canvas { cursor, .. } = &mut self {
+            *cursor = at;
+        }
+        self
+    }
+    /// Gives every key to a canvas, as a terminal needs.
+    pub fn grab(mut self) -> Self {
+        if let Widget::Canvas { grab, .. } = &mut self {
+            *grab = true;
+        }
+        self
+    }
+    /// Makes a canvas a place to write: it gets Tab, and looks like a field.
+    pub fn editor(mut self) -> Self {
+        if let Widget::Canvas { tab, paper, .. } = &mut self {
+            (*tab, *paper) = (true, true);
+        }
+        self
+    }
     /// Allows selecting several items of a list.
     pub fn multi(mut self) -> Self {
         if let Widget::List { multi, .. } = &mut self {
@@ -618,6 +655,19 @@ impl Handle {
             name: name.into(),
             exec: exec.into(),
         });
+    }
+    /// Puts text on the clipboard.
+    pub fn copy(&self, text: impl Into<String>) {
+        send(&Command::Copy { text: text.into() });
+    }
+    /// Asks for the clipboard, which arrives as [`Event::Paste`].
+    pub fn paste(&self) {
+        send(&Command::Paste);
+    }
+    /// For an app that holds off closing to ask something. Without it, closing
+    /// again ends the app by force.
+    pub fn stay_open(&self) {
+        send(&Command::StayOpen);
     }
     pub fn notify(&self, text: impl Into<String>) {
         send(&Command::Notify { text: text.into() });

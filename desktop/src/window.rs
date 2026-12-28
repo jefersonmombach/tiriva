@@ -6,6 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::{BTreeSet, HashMap};
+use std::time::Instant;
 use tiriva_kit::{Event, Frame, Header, Item, Look, MouseAction, MouseButton, Style as TextStyle, Widget};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -38,8 +39,8 @@ pub struct Window {
     /// Previous position, while maximized.
     pub restore: Option<Rect>,
     pub minimized: bool,
-    /// We already asked the app to close.
-    pub closing: bool,
+    /// When we asked the app to close.
+    pub closing: Option<Instant>,
     pub frame: Frame,
     body: Vec<Widget>,
     states: HashMap<String, State>,
@@ -260,6 +261,9 @@ pub fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, s: &str, style: Style) 
 
 pub fn fill(buf: &mut Buffer, r: Rect, symbol: &str, style: Style) {
     let r = r.intersection(buf.area);
+    if r.is_empty() {
+        return;
+    }
     for y in r.top()..r.bottom() {
         // Half a wide character would misalign the line.
         if r.x > 0 && buf[(r.x - 1, y)].symbol().width() > 1 {
@@ -280,7 +284,7 @@ impl Window {
             rect,
             restore: None,
             minimized: false,
-            closing: false,
+            closing: None,
             frame: Frame::Normal,
             body: Vec::new(),
             states: HashMap::new(),
@@ -323,12 +327,21 @@ impl Window {
         out
     }
 
+    fn focused(&self) -> Option<&Widget> {
+        let focused = |w: &&Widget| self.focus.is_some() && focus_key(w) == self.focus;
+        flat(&self.body).into_iter().find(focused)
+    }
+
     /// The focused widget wants every key for itself.
     pub fn grabs(&self) -> bool {
-        let focused = |w: &&Widget| self.focus.is_some() && focus_key(w) == self.focus;
+        matches!(self.focused(), Some(Widget::Canvas { grab: true, .. }))
+    }
+
+    /// The focused widget is a place to paste, with the usual keys.
+    pub fn takes_text(&self) -> bool {
         matches!(
-            flat(&self.body).into_iter().find(focused),
-            Some(Widget::Canvas { grab: true, .. })
+            self.focused(),
+            Some(Widget::Input { .. } | Widget::Canvas { grab: false, .. })
         )
     }
 
@@ -439,7 +452,9 @@ impl Window {
                 all.iter()
                     .find(|w| matches!(w, Widget::List { click_opens: false, .. }))
             });
-            let first = list.or_else(|| all.iter().find(|w| focus_key(w).is_some()));
+            let canvas = || all.iter().find(|w| matches!(w, Widget::Canvas { .. }));
+            let first = list.or_else(canvas);
+            let first = first.or_else(|| all.iter().find(|w| focus_key(w).is_some()));
             let first = first.and_then(|w| focus_key(w));
             self.focus = self.before.take().filter(exists).or(first);
         }
@@ -460,6 +475,7 @@ impl Window {
             return key_name(k).map(|key| Event::Key { key }).into_iter().collect();
         }
         match k.code {
+            KeyCode::Tab | KeyCode::BackTab if matches!(self.focused(), Some(Widget::Canvas { tab: true, .. })) => {}
             KeyCode::Tab => {
                 self.cycle_focus(false);
                 return vec![];
@@ -579,6 +595,12 @@ impl Window {
                 let r = list_area(header, *r);
                 (r.x + 4, r.y + row.min(r.height) + 1)
             }
+            Some((
+                Widget::Canvas {
+                    cursor: Some((x, y)), ..
+                },
+                r,
+            )) => (r.x + x, r.y + y + 1),
             Some((_, r)) => (r.x, r.y + 1),
             None => (self.rect.x + 2, self.rect.y + 1),
         }
@@ -653,7 +675,9 @@ impl Window {
         // A list that opens with a click is a way to somewhere, not a place to be.
         // And the list of a search is still being searched.
         let searched = matches!(widget, Widget::List { id, .. } if driven.as_ref() == Some(id));
-        if !searched && !matches!(widget, Widget::List { click_opens: true, .. }) {
+        // Neither is a button: after using one, the keyboard goes on where it was.
+        let elsewhere = matches!(widget, Widget::List { click_opens: true, .. } | Widget::Buttons { .. });
+        if !searched && !elsewhere {
             self.focus = Some(k);
         }
         match widget {
@@ -889,8 +913,16 @@ impl Window {
                         cursor = Some((a.x + 1 + show(&st.text[start..st.pos]).width() as u16, a.y));
                     }
                 }
-                (Widget::Canvas { rows, cursor: at, .. }, Some(_)) => {
-                    fill(buf, a, " ", t.canvas);
+                (
+                    Widget::Canvas {
+                        rows,
+                        cursor: at,
+                        paper,
+                        ..
+                    },
+                    Some(_),
+                ) => {
+                    fill(buf, a, " ", if *paper { t.field } else { t.canvas });
                     for (row, y) in rows.iter().zip(a.y..a.bottom()) {
                         let mut x = a.x;
                         for span in row {
@@ -1227,7 +1259,7 @@ pub fn key_name(k: KeyEvent) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiriva_kit::{buttons, input, list, row, text};
+    use tiriva_kit::{buttons, canvas, input, list, row, text};
 
     fn win(body: Vec<Widget>) -> Window {
         let mut w = Window::new(1, "t".into(), Rect::new(0, 0, 30, 10));
@@ -1282,12 +1314,7 @@ mod tests {
 
     #[test]
     fn a_grabbing_canvas_gets_tab_and_relative_mouse() {
-        let mut w = win(vec![Widget::Canvas {
-            id: "c".into(),
-            rows: vec![],
-            cursor: None,
-            grab: true,
-        }]);
+        let mut w = win(vec![canvas("c", vec![]).grab()]);
         assert_eq!(
             w.canvas_sizes(),
             [Event::CanvasSize {
@@ -1303,6 +1330,23 @@ mod tests {
             panic!()
         };
         assert_eq!((x, y), (25, 7));
+    }
+
+    #[test]
+    fn an_editor_gets_tab_and_keeps_the_focus() {
+        let editor = || vec![buttons(&[("file", "File")]), canvas("c", vec![]).editor()];
+        let mut w = win(editor());
+        // The text comes before the buttons, and using one does not leave it.
+        assert_eq!(w.focus.as_deref(), Some("c"));
+        w.click(3, 1, false, KeyModifiers::NONE);
+        assert_eq!(press(&mut w, KeyCode::Tab), [Event::Key { key: "Tab".into() }]);
+        assert!(w.takes_text() && !w.grabs());
+        // Neither does moving around in a dialog that took its place.
+        w.set_body(vec![input("name", ""), list("l", ["a"])]);
+        w.click(3, 3, false, KeyModifiers::NONE);
+        w.set_body(vec![input("name", "").key("2"), list("l", ["a"])]);
+        w.set_body(editor());
+        assert_eq!(w.focus.as_deref(), Some("c"));
     }
 
     fn table() -> Vec<Widget> {
@@ -1433,6 +1477,15 @@ mod tests {
         w.draw(&mut buf, &Theme::detect(), true);
         let codes = |c: char| c.is_control();
         assert!(!buf.content.iter().any(|c| c.symbol().contains(codes)));
+    }
+
+    #[test]
+    fn filling_outside_of_the_screen_does_nothing() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 24, 8));
+        for r in [Rect::new(38, 1, 5, 1), Rect::new(3, 20, 5, 1), Rect::new(24, 8, 1, 1)] {
+            fill(&mut buf, r, "x", Style::new());
+        }
+        assert_eq!(buf, Buffer::empty(buf.area));
     }
 
     #[test]

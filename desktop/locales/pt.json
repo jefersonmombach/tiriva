@@ -7,5 +7,6 @@
   "{name} sent an invalid message: {error}": "{name} enviou uma mensagem inválida: {error}",
   "{name} stopped with an error. See {path}": "{name} fechou com erro. Veja {path}",
   "{name} sent content before opening its window": "{name} enviou conteúdo antes de abrir a janela",
-  "Screen too small": "Tela pequena demais"
+  "Screen too small": "Tela pequena demais",
+  "Nothing copied here yet. For text from other programs, paste with the terminal.": "Nada copiado aqui ainda. Para textos de outros programas, cole com o terminal."
 }
