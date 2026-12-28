@@ -28,6 +28,9 @@ pub struct Manifest {
     /// Opening it again brings the open window forward.
     #[serde(default)]
     pub single: bool,
+    /// Opens with the menu button, in place of the plain menu of the desktop.
+    #[serde(default)]
+    pub menu: bool,
     /// Starts with the desktop.
     #[serde(default)]
     pub autostart: bool,

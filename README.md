@@ -25,6 +25,21 @@ Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
 | Next control in the window | Tab |
 | Close window, quit | Ctrl+W, Ctrl+Q |
 
+### Menu
+
+The **Menu** button, F10 or F12 open the main menu, in the style of the Whisker menu of
+Xfce. On the side are your favorites, the programs opened last, all of them, and the
+categories. Just type to search in everything.
+
+![Menu](screenshot-menu.png)
+
+Right click on a program, or Shift+F10, to add it to the favorites, remove it or change
+its place. Tab goes to the categories. Esc, or a click anywhere else, closes the menu.
+
+The list is the one every Linux desktop uses: the `.desktop` files that programs install,
+with the categories of the [freedesktop.org menu standard](https://specifications.freedesktop.org/menu-spec/latest/).
+So everything you install shows up here by itself.
+
 ### Finding programs
 
 **Alt+F2**, or Programs in the menu, opens the application finder. It lists every
@@ -131,7 +146,7 @@ Right-to-left scripts are not supported yet.
 | `files/` | file manager, built only with the kit |
 | `terminal/` | terminal in a window, built only with the kit |
 | `status/` | network, volume and battery, built only with the kit |
-| `finder/` | application finder, built only with the kit |
+| `finder/` | main menu and application finder, built only with the kit |
 | `apps/` | manifests and the Python sample |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) goes into the details.
@@ -188,6 +203,7 @@ The app sends:
 {"type":"tray","items":[{"id":"mail","text":"Mail 3","style":"normal"}]}
 {"type":"close_window"}
 {"type":"quit"}
+{"type":"exit"}
 ```
 
 | Widget | Fields |
@@ -252,6 +268,10 @@ With `"shortcut": "Alt+F3"` those keys open the app from anywhere, and with
 
 With `"autostart": true` the app starts with the desktop, and with `"hidden": true`
 it stays out of the menu. Both suit apps that live on the taskbar.
+
+With `"menu": true` the app **is** the menu: the Menu button opens it. The one that comes
+with Tiriva is `apps/menu.json`, and without any the desktop shows a plain list. Its
+window should ask for `"frame": "menu"`, and the `exit` command leaves Tiriva.
 
 Parts of `exec` starting with `./` are relative to that folder. An app runs with
 the same permissions as your user: only install the ones you trust.

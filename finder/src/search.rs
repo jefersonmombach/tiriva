@@ -71,6 +71,8 @@ mod tests {
             words: words.into(),
             icon: String::new(),
             color: Color::Index(0),
+            groups: vec![],
+            browser: false,
             run: Run::App(vec![]),
         }
     }

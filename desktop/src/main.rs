@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use theme::Theme;
 use tiriva_kit::i18n::{self, tr, trf};
 use tiriva_kit::manifest::{self, Manifest};
-use tiriva_kit::{io_error, Command as FromApp, Event, MenuItem, MouseAction, Style, TrayItem};
+use tiriva_kit::{io_error, Command as FromApp, Event, Frame, MenuItem, MouseAction, Style, TrayItem};
 use unicode_width::UnicodeWidthStr;
 use window::{fill, key_name, put, Part, Window, MIN_H, MIN_W};
 
@@ -154,6 +154,8 @@ struct Desktop {
     procs: HashMap<usize, Running>,
     next_id: usize,
     menu: Option<usize>,
+    /// The app that takes the place of the plain menu, if there is one.
+    start: Option<Manifest>,
     popup: Option<Popup>,
     /// Where a menu asked for by an app opens.
     anchor: (u16, u16),
@@ -179,7 +181,8 @@ impl Desktop {
     fn new(tx: SyncSender<Msg>) -> Self {
         let (found, errors) = manifest::discover();
         let autostart: Vec<Manifest> = found.iter().filter(|m| m.autostart).cloned().collect();
-        let apps = found.into_iter().filter(|m| !m.hidden).collect();
+        let start = found.iter().find(|m| m.menu).cloned();
+        let apps = found.into_iter().filter(|m| !m.hidden && !m.menu).collect();
         let mut d = Desktop {
             tx,
             theme: Theme::detect(),
@@ -189,6 +192,7 @@ impl Desktop {
             procs: HashMap::new(),
             next_id: 1,
             menu: None,
+            start,
             popup: None,
             anchor: (0, 0),
             icon: None,
@@ -273,6 +277,36 @@ impl Desktop {
         self.windows.push(w);
     }
 
+    /// The window of the app that is the menu, while it is open.
+    fn start_window(&self) -> Option<usize> {
+        self.windows.iter().position(|w| w.frame == Frame::Menu && !w.minimized)
+    }
+
+    /// Hides the menu right away and lets its app end by itself.
+    fn dismiss(&mut self, i: usize) {
+        let w = &mut self.windows[i];
+        (w.minimized, w.closing) = (true, true);
+        let id = w.id;
+        self.popup.take_if(|p| p.window == id);
+        self.send(id, [Event::Close]);
+    }
+
+    /// Opens the menu or, if it is open, closes it.
+    fn toggle_menu(&mut self) {
+        let Some(m) = self.start.clone() else {
+            self.menu = if self.menu.is_some() { None } else { Some(0) };
+            return;
+        };
+        if let Some(i) = self.start_window() {
+            return self.dismiss(i);
+        }
+        // Not twice, while the first one is on its way.
+        let coming = |(id, a): (&usize, &Running)| a.exec == m.exec && self.index(*id).is_none();
+        if !self.procs.iter().any(coming) {
+            self.spawn(&m);
+        }
+    }
+
     fn close(&mut self, i: usize) {
         let w = &mut self.windows[i];
         let id = w.id;
@@ -315,7 +349,7 @@ impl Desktop {
 
     fn try_quit(&mut self) {
         let armed = self.quit_armed.is_some_and(|t| t.elapsed() < TOAST);
-        if self.windows.is_empty() || armed {
+        if self.windows.iter().all(|w| w.frame == Frame::Menu) || armed {
             self.quit = true;
         } else {
             self.quit_armed = Some(Instant::now());
@@ -324,6 +358,14 @@ impl Desktop {
     }
 
     fn handle(&mut self, msg: Msg) {
+        self.react(msg);
+        // The menu goes away when something else takes its place.
+        if let Some(i) = self.start_window().filter(|i| self.active() != Some(*i)) {
+            self.dismiss(i);
+        }
+    }
+
+    fn react(&mut self, msg: Msg) {
         match msg {
             Msg::Term(term::Event::Key(k)) if k.kind != KeyEventKind::Release => self.key(k),
             Msg::Term(term::Event::Mouse(m)) => self.mouse(m),
@@ -372,7 +414,13 @@ impl Desktop {
                 self.windows.remove(i);
             }
             (FromApp::CloseWindow, None) => {}
-            (FromApp::Window { title, width, height }, Some(i)) => {
+            (FromApp::Exit, _) => self.try_quit(),
+            (
+                FromApp::Window {
+                    title, width, height, ..
+                },
+                Some(i),
+            ) => {
                 let w = &mut self.windows[i];
                 w.title = title;
                 if (width, height) != (0, 0) {
@@ -391,14 +439,25 @@ impl Desktop {
                     self.send(id, evs);
                 }
             }
-            (FromApp::Window { title, width, height }, None) => {
+            (
+                FromApp::Window {
+                    title,
+                    width,
+                    height,
+                    frame,
+                },
+                None,
+            ) => {
                 let n = (self.windows.len() % 6) as u16;
-                let rect = if docked {
+                let rect = if frame == Frame::Menu {
+                    Rect::new(0, area.height.saturating_sub(height), width, height)
+                } else if docked {
                     corner(width, height)
                 } else {
                     Rect::new(ICON_W + 3 + n * 4, 1 + n * 2, width, height)
                 };
                 let mut w = Window::new(id, title, fit(rect, self.area));
+                w.frame = frame;
                 self.send(id, w.resized());
                 self.windows.push(w);
             }
@@ -469,14 +528,27 @@ impl Desktop {
                 KeyCode::Enter => self.menu_pick(sel),
                 KeyCode::Esc | KeyCode::F(10 | 12) => self.menu = None,
                 // With the menu open, shortcuts work even from a terminal.
-                _ if self.shortcut(k) => self.menu = None,
+                _ if self.is_shortcut(k) => {
+                    self.menu = None;
+                    self.shortcut(k);
+                }
                 _ => {}
             }
             return;
         }
         if k.code == KeyCode::F(12) {
-            self.menu = Some(0);
-            return;
+            return self.toggle_menu();
+        }
+        if let Some(i) = self.start_window() {
+            // With the menu open, shortcuts are for the window below it.
+            if self.is_shortcut(k) {
+                if k.code == KeyCode::F(10) {
+                    return self.toggle_menu();
+                }
+                self.dismiss(i);
+                self.shortcut(k);
+                return;
+            }
         }
         let Some(i) = self.active() else {
             self.shortcut(k);
@@ -489,23 +561,34 @@ impl Desktop {
         }
     }
 
+    fn is_shortcut(&self, k: KeyEvent) -> bool {
+        let (ctrl, shift) = (KeyModifiers::CONTROL, KeyModifiers::SHIFT);
+        match k.code {
+            KeyCode::F(10) => !k.modifiers.contains(shift),
+            KeyCode::F(6) => true,
+            KeyCode::Char('q' | 'w') => k.modifiers.contains(ctrl),
+            _ => false,
+        }
+    }
+
     /// Desktop shortcuts. `true` if the key was one of them.
     fn shortcut(&mut self, k: KeyEvent) -> bool {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if !self.is_shortcut(k) {
+            return false;
+        }
         match k.code {
-            KeyCode::F(10) if !k.modifiers.contains(KeyModifiers::SHIFT) => self.menu = Some(0),
-            KeyCode::Char('q') if ctrl => self.try_quit(),
+            KeyCode::F(10) => self.toggle_menu(),
+            KeyCode::Char('q') => self.try_quit(),
             KeyCode::F(6) => {
                 if let Some(i) = self.windows.iter().position(|w| !w.minimized) {
                     self.raise(i);
                 }
             }
-            KeyCode::Char('w') if ctrl => {
+            _ => {
                 if let Some(i) = self.active() {
                     self.close(i);
                 }
             }
-            _ => return false,
         }
         true
     }
@@ -548,6 +631,7 @@ impl Desktop {
         let mut ids: Vec<usize> = self
             .windows
             .iter()
+            .filter(|w| w.frame == Frame::Normal)
             .map(|w| w.id)
             .filter(|id| !self.docked(*id))
             .collect();
@@ -626,6 +710,12 @@ impl Desktop {
                 self.popup = None;
             }
             self.anchor = (x, y + 1);
+            if let Some(i) = self.start_window().filter(|i| top != Some(*i)) {
+                self.dismiss(i);
+                if y == self.area.height && x < menu_button_width() {
+                    return;
+                }
+            }
         }
         match m.kind {
             MouseEventKind::Moved if self.popup.is_some() => {
@@ -759,7 +849,7 @@ impl Desktop {
         }
         if y >= self.area.height {
             if x < menu_button_width() {
-                self.menu = Some(0);
+                self.toggle_menu();
             } else if let Some((id, _)) = self.bar_slots().into_iter().find(|(_, r)| r.contains((x, y).into())) {
                 let i = self.index(id).unwrap();
                 if self.active() == Some(i) {
@@ -820,7 +910,14 @@ impl Desktop {
         self.area = area;
         self.popup = None;
         for w in &mut self.windows {
-            w.rect = if w.restore.is_some() { area } else { fit(w.rect, area) };
+            w.rect = if w.restore.is_some() {
+                area
+            } else if w.frame == Frame::Menu {
+                let y = area.height.saturating_sub(w.rect.height);
+                fit(Rect { y, ..w.rect }, area)
+            } else {
+                fit(w.rect, area)
+            };
         }
         for i in 0..self.windows.len() {
             let (id, evs) = (self.windows[i].id, self.windows[i].resized());
@@ -884,7 +981,11 @@ impl Desktop {
             y,
             menu_button_width(),
             &format!(" {} ", tr("Menu")),
-            if self.menu.is_some() { t.bar_on } else { t.button },
+            if self.menu.is_some() || self.start_window().is_some() {
+                t.bar_on
+            } else {
+                t.button
+            },
         );
         for (id, r) in self.bar_slots() {
             let w = &self.windows[self.index(id).unwrap()];

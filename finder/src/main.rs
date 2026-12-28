@@ -1,17 +1,18 @@
-//! Application finder: type to find a program, Enter to open it.
+//! Application finder: type to find a program, Enter to open it. With `--menu`
+//! it is the main menu instead, with favorites and categories.
 
 mod entries;
 mod memory;
+mod menu;
+mod run;
 mod search;
 
 use entries::{Entry, Run};
 use memory::Preferences;
 use std::collections::HashMap;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
 use tiriva_kit::i18n::{self, tr, trf};
-use tiriva_kit::{buttons, input, io_error, list, paths, row, styled};
-use tiriva_kit::{App, Color, Event, Handle, Item, Style, Widget};
+use tiriva_kit::{buttons, input, io_error, list, row, styled};
+use tiriva_kit::{App, Event, Handle, Item, Style, Widget};
 
 const LOCALES: &[(&str, &str)] = &[
     ("es", include_str!("../locales/es.json")),
@@ -36,28 +37,17 @@ struct Finder {
     error: String,
 }
 
-/// Starts a graphical program on its own, so it outlives us and Tiriva.
-fn start(args: &[String], folder: Option<&std::path::Path>) -> std::io::Result<()> {
-    let home = paths::home();
-    let mut child = Command::new(&args[0])
-        .args(&args[1..])
-        .current_dir(folder.unwrap_or(&home))
-        .env_remove("TIRIVA_PROTOCOL")
-        .env_remove("TIRIVA_LANG")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
+/// The finder has no use for finding itself.
+fn own_left_out(mut all: Vec<Entry>) -> Vec<Entry> {
+    all.retain(|e| !matches!(&e.run, Run::App(args) if args[0] == "tiriva-finder"));
+    all
 }
 
 impl Finder {
     fn new() -> Self {
         let mut f = Finder {
             handle: None,
-            entries: entries::all(i18n::language()),
+            entries: own_left_out(entries::all(i18n::language())),
             typed: String::new(),
             found: vec![],
             command: false,
@@ -90,40 +80,18 @@ impl Finder {
     fn launch(&mut self) {
         let Some(handle) = self.handle.clone() else { return };
         if self.command {
-            let typed = self.typed.trim();
-            let args = ["tiriva-terminal", "sh", "-c", typed].map(String::from);
-            handle.launch(typed, &args);
+            run::command(&self.typed, &handle);
         } else {
             let Some(e) = self.found.get(self.current).map(|i| &self.entries[*i]) else {
                 return;
             };
-            let done = match &e.run {
-                Run::App(args) => {
-                    handle.launch(&e.name, args);
-                    Ok(())
-                }
-                Run::Terminal(args) => {
-                    let args: Vec<String> = std::iter::once("tiriva-terminal".into()).chain(args.clone()).collect();
-                    handle.launch(&e.name, &args);
-                    Ok(())
-                }
-                Run::Graphical(args, folder) => {
-                    let screen = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
-                    if screen("WAYLAND_DISPLAY") || screen("DISPLAY") {
-                        start(args, folder.as_deref()).map_err(|e| io_error(&e))
-                    } else {
-                        Err(tr("there is no graphical screen here").into())
-                    }
-                }
-            };
-            if let Err(error) = done {
-                let args: i18n::Args = &[("name", &e.name), ("error", &error)];
-                self.error = trf("Could not open {name}: {error}", args);
+            if let Err(error) = run::open(e, &handle) {
+                self.error = error;
                 return;
             }
             if self.preferences.remember {
                 *self.used.entry(e.id.clone()).or_default() += 1;
-                if let Err(e) = memory::save_used(&self.used) {
+                if let Err(e) = memory::opened(&e.id) {
                     eprintln!("{e}");
                 }
             }
@@ -157,7 +125,7 @@ impl Finder {
             "forget" => {
                 self.used.clear();
                 self.error.clear();
-                if let Err(e) = memory::save_used(&self.used) {
+                if let Err(e) = memory::forget() {
                     self.error = trf("Could not save: {error}", &[("error", &io_error(&e))]);
                 }
             }
@@ -242,25 +210,10 @@ impl App for Finder {
             return self.preferences_view();
         }
         let items: Vec<Item> = if self.command {
-            vec![Item {
-                text: trf("Run \"{command}\"", &[("command", &self.typed.trim())]),
-                note: tr("In a terminal window").into(),
-                icon: "$".into(),
-                color: Some(Color::Index(0)),
-                ..Item::default()
-            }]
+            vec![run::command_item(&self.typed)]
         } else {
             let entries = self.found.iter().map(|i| &self.entries[*i]);
-            entries
-                .map(|e| Item {
-                    text: e.name.clone(),
-                    // Keeps the height of the list the same for every search.
-                    note: if e.note.is_empty() { " ".into() } else { e.note.clone() },
-                    icon: e.icon.clone(),
-                    color: Some(e.color),
-                    ..Item::default()
-                })
-                .collect()
+            entries.map(run::item).collect()
         };
         let status = if !self.error.is_empty() {
             styled(&self.error, Style::Error)
@@ -287,16 +240,24 @@ impl App for Finder {
 
 fn main() {
     i18n::init("finder", LOCALES);
-    tiriva_kit::run(Finder::new());
+    // Two faces of the same list of programs.
+    if std::env::args().nth(1).is_some_and(|a| a == "--menu") {
+        tiriva_kit::run(menu::Menu::new());
+    } else {
+        tiriva_kit::run(Finder::new());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn translations_are_complete() {
-        assert_eq!(
-            super::i18n::audit(&[include_str!("main.rs")], super::LOCALES),
-            Vec::<String>::new()
-        );
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("menu.rs"),
+            include_str!("run.rs"),
+            include_str!("entries.rs"),
+        ];
+        assert_eq!(super::i18n::audit(&sources, super::LOCALES), Vec::<String>::new());
     }
 }

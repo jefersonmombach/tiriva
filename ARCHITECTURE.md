@@ -46,7 +46,7 @@ Everything else follows from this decision:
 | `files/` | `tiriva-files` | File manager |
 | `terminal/` | `tiriva-terminal` | Terminal in a window |
 | `status/` | `tiriva-status` | Network, volume and battery on the taskbar |
-| `finder/` | `tiriva-finder` | Application finder |
+| `finder/` | `tiriva-finder` | Application finder and, with `--menu`, the main menu |
 | `apps/` | – | Manifests, and a sample app in Python |
 
 **The dependency rule:** everyone may depend on `kit`, and on nothing else in this
@@ -144,9 +144,17 @@ From first to last, until something uses it:
 2. The open menu, of an app or of the desktop.
 3. F12, which opens the menu even from a terminal.
 4. The shortcuts of the desktop (F10, F6, Ctrl+W, Ctrl+Q), unless the focused canvas
-   asked for every key with `grab`.
+   asked for every key with `grab`. With the menu open they act on the window below it.
 5. The focused widget.
 6. The app, as a `key` event.
+
+### The menu is an app
+
+The desktop knows nothing about installed programs. The Menu button starts the app whose
+manifest has `menu`, and its window asks for the frame `menu`: no title, above the
+button, and closed as soon as another window takes the focus. It starts when it is
+opened and ends when it closes, so it uses no memory the rest of the time. The plain menu
+in `main.rs` remains for when there is no such app.
 
 ### Windows and widgets
 
@@ -210,8 +218,10 @@ Otherwise read small files every few seconds, and do the rest only if they chang
 |---|---|
 | `~/.config/tiriva/config.json` | `language` |
 | `~/.config/tiriva/finder.json` | Preferences of the finder |
+| `~/.config/tiriva/favorites.json` | Favorites of the menu, in order |
 | `~/.local/state/tiriva/tiriva.log` | What apps write to stderr |
 | `~/.local/state/tiriva/finder.json` | How many times each program was opened |
+| `~/.local/state/tiriva/recent.json` | The last programs opened, for the menu |
 | `~/.local/share/tiriva/apps/` | Apps of the user, before those of the system |
 | `~/.local/share/tiriva/locales/<app>/` | Translations added by the user |
 
