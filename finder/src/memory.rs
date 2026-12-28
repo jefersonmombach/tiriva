@@ -1,4 +1,4 @@
-//! Preferences, and how many times each program was opened.
+//! Preferences, favorites, and which programs were opened.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -54,10 +54,47 @@ pub fn save_preferences(p: Preferences) -> std::io::Result<()> {
     save(preferences_file(), &p)
 }
 
+/// How many times each program was opened.
 pub fn used() -> HashMap<String, u32> {
     load(used_file())
 }
 
-pub fn save_used(used: &HashMap<String, u32>) -> std::io::Result<()> {
-    save(used_file(), used)
+fn recent_file() -> PathBuf {
+    paths::state().join("tiriva/recent.json")
+}
+
+/// The last programs opened, the newest first.
+pub fn recent() -> Vec<String> {
+    load(recent_file())
+}
+
+/// Remembers that a program was opened.
+pub fn opened(id: &str) -> std::io::Result<()> {
+    const LAST: usize = 12;
+    let mut used = used();
+    *used.entry(id.into()).or_default() += 1;
+    save(used_file(), &used)?;
+    let mut recent = recent();
+    recent.retain(|r| r != id);
+    recent.insert(0, id.into());
+    recent.truncate(LAST);
+    save(recent_file(), &recent)
+}
+
+pub fn forget() -> std::io::Result<()> {
+    save(used_file(), &HashMap::<String, u32>::new())?;
+    save(recent_file(), &Vec::<String>::new())
+}
+
+fn favorites_file() -> PathBuf {
+    paths::config().join("tiriva/favorites.json")
+}
+
+/// `None` until the user chooses some.
+pub fn favorites() -> Option<Vec<String>> {
+    load(favorites_file())
+}
+
+pub fn save_favorites(ids: &[String]) -> std::io::Result<()> {
+    save(favorites_file(), &ids)
 }

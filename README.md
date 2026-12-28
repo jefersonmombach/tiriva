@@ -25,6 +25,21 @@ Use a terminal with mouse support (foot, Alacritty, Kitty, GNOME Terminal...).
 | Next control in the window | Tab |
 | Close window, quit | Ctrl+W, Ctrl+Q |
 
+### Menu
+
+The **Menu** button, F10 or F12 open the main menu, in the style of the Whisker menu of
+Xfce. On the side are your favorites, the programs opened last, all of them, and the
+categories. Just type to search in everything.
+
+![Menu](screenshot-menu.png)
+
+Right click on a program, or Shift+F10, to add it to the favorites, remove it or change
+its place. Tab goes to the categories. Esc, or a click anywhere else, closes the menu.
+
+The list is the one every Linux desktop uses: the `.desktop` files that programs install,
+with the categories of the [freedesktop.org menu standard](https://specifications.freedesktop.org/menu-spec/latest/).
+So everything you install shows up here by itself.
+
 ### Finding programs
 
 **Alt+F2**, or Programs in the menu, opens the application finder. It lists every
@@ -93,7 +108,7 @@ goes wrong, look at `~/.local/state/tiriva/session.log`. To uninstall, run
 ### Terminal
 
 Opens your shell. Inside it every key goes to the program (`htop` uses F10, the
-shell uses Ctrl+W), and only **F12** gets back to the desktop: it opens the menu,
+shell uses Ctrl+W), and **F12** gets back to the desktop: it opens the menu,
 and while the menu is open the shortcuts above work again. The mouse wheel shows
 the history. To copy, select with Shift + drag, a feature of the outer terminal.
 
@@ -155,9 +170,11 @@ Right-to-left scripts are not supported yet.
 | `files/` | file manager, built only with the kit |
 | `terminal/` | terminal in a window, built only with the kit |
 | `status/` | network, volume and battery, built only with the kit |
-| `packaging/` | the login screen session and the `.deb` package |
-| `finder/` | application finder, built only with the kit |
+| `finder/` | main menu and application finder, built only with the kit |
+| `packaging/` | the login screen session, and the packages for Arch and Ubuntu |
 | `apps/` | manifests and the Python sample |
+
+[ARCHITECTURE.md](ARCHITECTURE.md) goes into the details.
 
 ## Write an app in Rust
 
@@ -211,6 +228,7 @@ The app sends:
 {"type":"tray","items":[{"id":"mail","text":"Mail 3","style":"normal"}]}
 {"type":"close_window"}
 {"type":"quit"}
+{"type":"exit"}
 ```
 
 | Widget | Fields |
@@ -277,6 +295,10 @@ With `"shortcut": "Alt+F3"` those keys open the app from anywhere, and with
 With `"autostart": true` the app starts with the desktop, and with `"hidden": true`
 it stays out of the menu. Both suit apps that live on the taskbar.
 
+With `"menu": true` the app **is** the menu: the Menu button opens it. The one that comes
+with Tiriva is `apps/menu.json`, and without any the desktop shows a plain list. Its
+window should ask for `"frame": "menu"`, and the `exit` command leaves Tiriva.
+
 Parts of `exec` starting with `./` are relative to that folder. An app runs with
 the same permissions as your user: only install the ones you trust.
 
@@ -288,12 +310,9 @@ of wrapping them again.
 
 ## Contributing
 
-Every push and pull request is checked on GitHub. To run the same checks before
-sending yours:
-
-    cargo fmt --all --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo test --workspace --locked
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the pieces fit together, and why.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to work on Tiriva, with the standards for
+  code, interface, tests and translations.
 
 ## License
 
@@ -301,9 +320,3 @@ Licensed under either of
 
 - [Apache License, Version 2.0](LICENSE-APACHE)
 - [MIT license](LICENSE-MIT)
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in this project by you, as defined in the Apache-2.0 license, shall
-be dual licensed as above, without any additional terms or conditions.

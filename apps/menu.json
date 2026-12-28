@@ -1,0 +1,8 @@
+{
+  "name": "Menu",
+  "menu": true,
+  "exec": [
+    "tiriva-finder",
+    "--menu"
+  ]
+}

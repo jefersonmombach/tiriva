@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::{BTreeSet, HashMap};
-use tiriva_kit::{Event, Header, Item, Look, MouseAction, MouseButton, Style as TextStyle, Widget};
+use tiriva_kit::{Event, Frame, Header, Item, Look, MouseAction, MouseButton, Style as TextStyle, Widget};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::theme::Theme;
@@ -40,6 +40,7 @@ pub struct Window {
     pub minimized: bool,
     /// We already asked the app to close.
     pub closing: bool,
+    pub frame: Frame,
     body: Vec<Widget>,
     states: HashMap<String, State>,
     focus: Option<String>,
@@ -280,6 +281,7 @@ impl Window {
             restore: None,
             minimized: false,
             closing: false,
+            frame: Frame::Normal,
             body: Vec::new(),
             states: HashMap::new(),
             focus: None,
@@ -334,6 +336,9 @@ impl Window {
         let r = self.rect;
         if !r.contains((x, y).into()) {
             return None;
+        }
+        if self.frame == Frame::Menu {
+            return Some(Part::Body);
         }
         let from_right = r.right() - 1 - x;
         Some(if y == r.y {
@@ -823,11 +828,17 @@ impl Window {
         let bottom = format!("└{}◢", "─".repeat(r.width as usize - 2));
         put(buf, r.x, r.bottom() - 1, r.width, &bottom, t.dim);
 
-        let ts = if active { t.title } else { t.title_off };
-        fill(buf, Rect::new(r.x, r.y, r.width, 1), " ", ts);
-        put(buf, r.x + 1, r.y, r.width.saturating_sub(11), &self.title, ts);
-        let max = if self.restore.is_some() { "[=]" } else { "[+]" };
-        put(buf, r.right() - 9, r.y, 9, &format!("[_]{max}[x]"), ts);
+        if self.frame == Frame::Menu {
+            let line = "─".repeat(r.width as usize - 2);
+            put(buf, r.x, r.y, r.width, &format!("┌{line}┐"), t.dim);
+            put(buf, r.x, r.bottom() - 1, r.width, &format!("└{line}┘"), t.dim);
+        } else {
+            let ts = if active { t.title } else { t.title_off };
+            fill(buf, Rect::new(r.x, r.y, r.width, 1), " ", ts);
+            put(buf, r.x + 1, r.y, r.width.saturating_sub(11), &self.title, ts);
+            let max = if self.restore.is_some() { "[=]" } else { "[+]" };
+            put(buf, r.right() - 9, r.y, 9, &format!("[_]{max}[x]"), ts);
+        }
 
         let mut cursor = None;
         let driven = self.driven();
@@ -1406,6 +1417,22 @@ mod tests {
         assert_eq!(press(&mut w, KeyCode::Char('b')).len(), 1); // from elsewhere
         assert_eq!(w.focus.as_deref(), Some("search"));
         assert!(w.scrollbar_at(27, 4).is_some());
+    }
+
+    #[test]
+    fn control_codes_never_reach_the_terminal() {
+        let evil = "a\x1b[2J\x07\u{9b}31mb\n";
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 10));
+        let mut w = win(vec![
+            text(evil),
+            list("l", [evil]),
+            input("i", evil),
+            buttons(&[("b", evil)]),
+        ]);
+        w.title = evil.into();
+        w.draw(&mut buf, &Theme::detect(), true);
+        let codes = |c: char| c.is_control();
+        assert!(!buf.content.iter().any(|c| c.symbol().contains(codes)));
     }
 
     #[test]

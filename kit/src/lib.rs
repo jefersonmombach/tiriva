@@ -18,7 +18,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 
 /// Protocol version, given to apps in the `TIRIVA_PROTOCOL` variable.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// From the app to the desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +31,8 @@ pub enum Command {
         width: u16,
         #[serde(default)]
         height: u16,
+        #[serde(default, skip_serializing_if = "is_default")]
+        frame: Frame,
     },
     /// Replaces the whole content of the window.
     View { body: Vec<Widget> },
@@ -47,6 +49,18 @@ pub enum Command {
     CloseWindow,
     /// Closes the window and ends the app.
     Quit,
+    /// Asks to leave Tiriva. If there are open windows it takes a second request.
+    Exit,
+}
+
+/// What surrounds a window. It is chosen when the window opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Frame {
+    #[default]
+    Normal,
+    /// No title, above the menu button. Closes when the user goes elsewhere.
+    Menu,
 }
 
 /// From the desktop to the app. `key` repeats the widget's key at the time.
@@ -168,7 +182,8 @@ pub enum Widget {
         /// Column and row of the text cursor.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<(u16, u16)>,
-        /// Gets every key, even Tab and the desktop shortcuts. Only F12 escapes.
+        /// Gets every key, even Tab and the desktop shortcuts. Only F12 and the
+        /// shortcuts of the apps escape.
         #[serde(default)]
         grab: bool,
     },
@@ -204,6 +219,10 @@ pub struct Look {
 
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 fn is_true(b: &bool) -> bool {
@@ -589,6 +608,10 @@ impl Handle {
     pub fn menu(&self, items: Vec<MenuItem>) {
         send(&Command::Menu { items });
     }
+    /// Asks to leave Tiriva.
+    pub fn exit(&self) {
+        send(&Command::Exit);
+    }
     /// Opens another Tiriva app.
     pub fn launch(&self, name: &str, exec: &[String]) {
         send(&Command::Launch {
@@ -616,6 +639,9 @@ pub trait App {
         (46, 16)
     }
     fn start(&mut self, _handle: Handle) {}
+    fn frame(&self) -> Frame {
+        Frame::Normal
+    }
     /// Items to show on the taskbar. An app with any of them outlives its window:
     /// it gets [`Event::Close`] and should make [`App::visible`] return `false`.
     fn tray(&self) -> Vec<TrayItem> {
@@ -673,6 +699,7 @@ impl Shown {
                 title: title.clone(),
                 width,
                 height,
+                frame: app.frame(),
             });
             self.window = Some((title, size));
         }

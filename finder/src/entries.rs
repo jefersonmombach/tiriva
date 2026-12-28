@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use tiriva_kit::i18n::tr;
 use tiriva_kit::{manifest, paths, Color};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +16,108 @@ pub enum Run {
     App(Vec<String>),
 }
 
+/// The categories of the menu, as in other Linux desktops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Group {
+    Accessories,
+    Development,
+    Education,
+    Games,
+    Graphics,
+    Internet,
+    Multimedia,
+    Office,
+    Science,
+    Settings,
+    System,
+    Tiriva,
+    Other,
+}
+
+impl Group {
+    pub const ALL: [Group; 13] = [
+        Group::Accessories,
+        Group::Development,
+        Group::Education,
+        Group::Games,
+        Group::Graphics,
+        Group::Internet,
+        Group::Multimedia,
+        Group::Office,
+        Group::Science,
+        Group::Settings,
+        Group::System,
+        Group::Tiriva,
+        Group::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Accessories => tr("Accessories"),
+            Group::Development => tr("Development"),
+            Group::Education => tr("Education"),
+            Group::Games => tr("Games"),
+            Group::Graphics => tr("Graphics"),
+            Group::Internet => tr("Internet"),
+            Group::Multimedia => tr("Multimedia"),
+            Group::Office => tr("Office"),
+            Group::Science => tr("Science"),
+            Group::Settings => tr("Settings"),
+            Group::System => tr("System"),
+            Group::Tiriva => "Tiriva",
+            Group::Other => tr("Other"),
+        }
+    }
+
+    pub fn icon(self) -> (&'static str, Color) {
+        let (icon, color) = match self {
+            Group::Accessories => ("◆", 6),
+            Group::Development => ("λ", 2),
+            Group::Education => ("✦", 4),
+            Group::Games => ("♠", 1),
+            Group::Graphics => ("▨", 5),
+            Group::Internet => ("◎", 4),
+            Group::Multimedia => ("♪", 6),
+            Group::Office => ("▤", 3),
+            Group::Science => ("∑", 4),
+            Group::Settings => ("⚙", 8),
+            Group::System => ("▣", 2),
+            Group::Tiriva => ("■", 4),
+            Group::Other => ("●", 8),
+        };
+        (icon, Color::Index(color))
+    }
+}
+
+/// The groups of a program, from the main categories of the freedesktop.org
+/// menu standard. The same ones Xfce and the others go by.
+fn groups(categories: &str) -> Vec<Group> {
+    let mut out = vec![];
+    for c in categories.split(';') {
+        let group = match c {
+            "Utility" | "Accessibility" => Group::Accessories,
+            "Development" => Group::Development,
+            "Education" => Group::Education,
+            "Game" => Group::Games,
+            "Graphics" => Group::Graphics,
+            "Network" => Group::Internet,
+            "AudioVideo" | "Audio" | "Video" => Group::Multimedia,
+            "Office" => Group::Office,
+            "Science" => Group::Science,
+            "Settings" => Group::Settings,
+            "System" | "Emulator" => Group::System,
+            _ => continue,
+        };
+        if !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    if out.is_empty() {
+        out.push(Group::Other);
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     /// Remembers it from one time to the next.
@@ -25,6 +128,10 @@ pub struct Entry {
     pub words: String,
     pub icon: String,
     pub color: Color,
+    /// Where it is in the menu. A program may be in several places.
+    pub groups: Vec<Group>,
+    /// Opens web pages.
+    pub browser: bool,
     pub run: Run,
 }
 
@@ -174,7 +281,8 @@ fn parse(text: &str, id: &str, file: &Path, language: &str, desktops: &[String])
     }
     let (generic, comment) = (translated("GenericName"), translated("Comment"));
     let program = args[0].rsplit('/').next().unwrap_or("").to_string();
-    let (icon, color) = look(&get("Categories"));
+    let categories = get("Categories");
+    let (icon, color) = look(&categories);
     let folder = Some(PathBuf::from(get("Path"))).filter(|p| p.is_dir());
     Some(Entry {
         id: id.into(),
@@ -183,6 +291,8 @@ fn parse(text: &str, id: &str, file: &Path, language: &str, desktops: &[String])
         name,
         icon: icon.into(),
         color,
+        groups: groups(&categories),
+        browser: categories.split(';').any(|c| c == "WebBrowser"),
         run: if yes("Terminal") {
             Run::Terminal(args)
         } else {
@@ -232,7 +342,7 @@ pub fn all(language: &str) -> Vec<Entry> {
         .collect();
 
     for m in manifest::discover().0 {
-        if m.hidden || m.exec[0].ends_with("tiriva-finder") {
+        if m.hidden || m.menu {
             continue;
         }
         out.push(Entry {
@@ -242,6 +352,8 @@ pub fn all(language: &str) -> Vec<Entry> {
             words: format!("tiriva {}", m.exec[0]),
             icon: if m.icon.is_empty() { "■".into() } else { m.icon },
             color: Color::Index(4),
+            groups: vec![Group::Tiriva],
+            browser: false,
             run: Run::App(m.exec),
         });
     }
@@ -288,6 +400,17 @@ Exec=firefox --new
         assert_eq!(read(FIREFOX, "es").unwrap().name, "Firefox");
         let e = read(&FIREFOX.replace("Name=Firefox", "Name=F\nTerminal=true"), "en").unwrap();
         assert!(matches!(e.run, Run::Terminal(_)));
+    }
+
+    #[test]
+    fn categories() {
+        assert_eq!(
+            read(FIREFOX, "en").unwrap().groups,
+            [Group::Accessories, Group::Internet]
+        );
+        assert_eq!(groups("GTK;Audio;AudioVideo;Player;"), [Group::Multimedia]);
+        assert_eq!(groups("X-Something;"), [Group::Other]);
+        assert_eq!(groups(""), [Group::Other]);
     }
 
     #[test]
