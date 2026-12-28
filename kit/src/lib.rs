@@ -168,7 +168,8 @@ pub enum Widget {
         /// Column and row of the text cursor.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<(u16, u16)>,
-        /// Gets every key, even Tab and the desktop shortcuts. Only F12 escapes.
+        /// Gets every key, even Tab and the desktop shortcuts. Only F12 and the
+        /// shortcuts of the apps escape.
         #[serde(default)]
         grab: bool,
     },

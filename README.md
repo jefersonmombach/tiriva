@@ -69,7 +69,7 @@ Most terminals keep Shift + click for themselves, to select text.
 ### Terminal
 
 Opens your shell. Inside it every key goes to the program (`htop` uses F10, the
-shell uses Ctrl+W), and only **F12** gets back to the desktop: it opens the menu,
+shell uses Ctrl+W), and **F12** gets back to the desktop: it opens the menu,
 and while the menu is open the shortcuts above work again. The mouse wheel shows
 the history. To copy, select with Shift + drag, a feature of the outer terminal.
 
@@ -133,6 +133,8 @@ Right-to-left scripts are not supported yet.
 | `status/` | network, volume and battery, built only with the kit |
 | `finder/` | application finder, built only with the kit |
 | `apps/` | manifests and the Python sample |
+
+[ARCHITECTURE.md](ARCHITECTURE.md) goes into the details.
 
 ## Write an app in Rust
 
@@ -262,12 +264,9 @@ of wrapping them again.
 
 ## Contributing
 
-Every push and pull request is checked on GitHub. To run the same checks before
-sending yours:
-
-    cargo fmt --all --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo test --workspace --locked
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the pieces fit together, and why.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to work on Tiriva, with the standards for
+  code, interface, tests and translations.
 
 ## License
 

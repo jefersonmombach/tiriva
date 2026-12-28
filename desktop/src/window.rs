@@ -1409,6 +1409,22 @@ mod tests {
     }
 
     #[test]
+    fn control_codes_never_reach_the_terminal() {
+        let evil = "a\x1b[2J\x07\u{9b}31mb\n";
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 10));
+        let mut w = win(vec![
+            text(evil),
+            list("l", [evil]),
+            input("i", evil),
+            buttons(&[("b", evil)]),
+        ]);
+        w.title = evil.into();
+        w.draw(&mut buf, &Theme::detect(), true);
+        let codes = |c: char| c.is_control();
+        assert!(!buf.content.iter().any(|c| c.symbol().contains(codes)));
+    }
+
+    #[test]
     fn draws_at_any_size_without_panicking() {
         for (cols, rows) in [(24, 7), (30, 10), (80, 24)] {
             let mut buf = Buffer::empty(Rect::new(0, 0, cols, rows));
