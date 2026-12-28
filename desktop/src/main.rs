@@ -1,6 +1,7 @@
 //! Text-mode desktop: floating windows, menu, taskbar and icons.
 
 mod apps;
+mod console;
 mod theme;
 mod window;
 
@@ -1122,6 +1123,10 @@ fn main() -> std::io::Result<()> {
     let forced = std::env::var("TIRIVA_LANG").is_ok_and(|v| !v.is_empty());
     let language = if forced { None } else { configured_language() };
     i18n::init_as(&language.unwrap_or_else(i18n::detect), "desktop", LOCALES);
+    let notice = match console::start() {
+        console::Start::Here(notice) => notice,
+        console::Start::Done => return Ok(()),
+    };
     let mut terminal = ratatui::init();
     execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let hook = std::panic::take_hook();
@@ -1133,6 +1138,9 @@ fn main() -> std::io::Result<()> {
     // Bounded queue: an app that talks too much waits instead of filling memory.
     let (tx, rx) = sync_channel(256);
     let mut desk = Desktop::new(tx.clone());
+    if let Some(notice) = notice {
+        desk.toast(notice.into());
+    }
     std::thread::spawn(move || {
         while let Ok(ev) = term::read() {
             // Moving without a button only matters to the menu; the loop filters it.
@@ -1213,6 +1221,7 @@ mod tests {
         let sources = [
             include_str!("main.rs"),
             include_str!("apps.rs"),
+            include_str!("console.rs"),
             include_str!("window.rs"),
         ];
         assert_eq!(tiriva_kit::i18n::audit(&sources, super::LOCALES), Vec::<String>::new());

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts Tiriva as a full session, from the login screen.
+# Starts Tiriva as a full session, from the login screen or a text console.
 #
 # labwc handles the screen, the mouse and the graphical programs. Tiriva fills
 # the screen, in a foot terminal, and stays below every other window.
@@ -78,4 +78,33 @@ export XDG_CURRENT_DESKTOP=Tiriva:wlroots
 export XDG_SESSION_DESKTOP=tiriva
 export XDG_SESSION_TYPE=wayland
 
-exec labwc -C "$share/labwc" -s "$share/start" >"$state/session.log" 2>&1
+# The screens of virtual machines may take a pointer and never show it.
+if systemd-detect-virt --quiet --vm 2>/dev/null; then
+    export WLR_NO_HARDWARE_CURSORS="${WLR_NO_HARDWARE_CURSORS:-1}"
+fi
+
+# Ends with the status of labwc, and takes it along if we are asked to end.
+run() {
+    labwc -C "$share/labwc" -s "$share/start" >>"$state/session.log" 2>&1 &
+    trap "kill $!" TERM HUP INT
+    wait $!
+    status=$?
+    # A signal interrupts the wait.
+    while kill -0 $! 2>/dev/null; do wait $!; done
+    trap - TERM HUP INT
+    return $status
+}
+
+: >"$state/session.log"
+since=$(date +%s)
+run
+status=$?
+# If it could not even start, the graphics card may be the reason. Without its
+# help everything works, only drawing takes more of the processor.
+if [ $status -ne 0 ] && [ $status -lt 128 ] && [ -z "$WLR_RENDERER" ] && [ $(($(date +%s) - since)) -lt 5 ]; then
+    echo "tiriva-session: trying again without the graphics card" >>"$state/session.log"
+    export WLR_RENDERER=pixman
+    run
+    status=$?
+fi
+exit $status

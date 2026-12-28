@@ -128,6 +128,7 @@ never pass for a control code.
 | `window.rs` | One window: layout, focus, widgets, drawing. Knows nothing about processes |
 | `apps.rs` | One app's process, and the threads that talk to it |
 | `theme.rs` | Every color |
+| `console.rs` | Opening as a session when started from a text console |
 
 ### One loop, many threads
 
@@ -236,6 +237,8 @@ Otherwise read small files every few seconds, and do the rest only if they chang
 | Variable | Meaning |
 |---|---|
 | `TIRIVA_APPS` | One more folder with apps, looked at first. `run.sh` sets it |
+| `TIRIVA_CONSOLE` | Stays in the text console, without the mouse, when started from one |
+| `TIRIVA_SHARE` | Folder with the files of the session. `run.sh` sets it |
 | `TIRIVA_LANG` | The language. The desktop passes it to every app |
 | `TIRIVA_PROTOCOL` | Version of the protocol, for apps |
 | `TIRIVA_SYSROOT` | Folder with a fake `/sys` and `/proc`, for tests |

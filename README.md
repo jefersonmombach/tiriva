@@ -182,8 +182,12 @@ Arch, and the script and `apt install` on Ubuntu. To uninstall, run
 
 ### The session
 
-Log out and pick **Tiriva** in the menu of sessions of the login screen, before typing
-the password. Your usual desktop stays there, in the same menu.
+From a text console, with no graphical screen, just run `tiriva-desktop`. The console does
+not give the mouse to programs, so Tiriva notices it and opens the session, which has it.
+The same goes for `./run.sh`, if `labwc` and `foot` are installed. To stay in the plain
+console, with only the keyboard, use `TIRIVA_CONSOLE=1 tiriva-desktop`.
+
+From the login screen, pick **Tiriva** in the menu of sessions before typing the password. Your usual desktop stays there, in the same menu.
 
 Nothing of the other desktop is started. The session is Wayland, so it does not use the X
 server either: LightDM shuts down the one of its login screen when the session begins.

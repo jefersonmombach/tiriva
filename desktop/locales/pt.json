@@ -8,5 +8,7 @@
   "{name} stopped with an error. See {path}": "{name} fechou com erro. Veja {path}",
   "{name} sent content before opening its window": "{name} enviou conteúdo antes de abrir a janela",
   "Screen too small": "Tela pequena demais",
-  "Nothing copied here yet. For text from other programs, paste with the terminal.": "Nada copiado aqui ainda. Para textos de outros programas, cole com o terminal."
+  "Nothing copied here yet. For text from other programs, paste with the terminal.": "Nada copiado aqui ainda. Para textos de outros programas, cole com o terminal.",
+  "No mouse on this console. Install labwc and foot to have it.": "Sem mouse neste console. Instale labwc e foot para usá-lo.",
+  "The session with the mouse failed. See ~/.local/state/tiriva/session.log": "A sessão com mouse falhou. Veja ~/.local/state/tiriva/session.log"
 }
